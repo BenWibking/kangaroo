@@ -86,8 +86,10 @@ struct CylindricalFluxParams {
   std::size_t num_heights = 0;
   double gamma = 5.0 / 3.0;
   std::shared_ptr<const CoveredBoxListIR> covered_boxes;
+  std::string hi_mass_fraction_expression;
   KANGAROO_SERIALIZE_FIELDS(radii & radius_indices & heights & height_indices &
-                            num_radii & temperature_bins & num_heights & gamma)
+                            num_radii & temperature_bins & num_heights & gamma &
+                            hi_mass_fraction_expression)
 };
 
 struct ToomreProfileParams {

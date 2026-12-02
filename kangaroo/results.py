@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterator, Sequence
 
 import numpy as np
 
+from analysis.ops import _cylindrical_flux_shape
 from analysis.runmeta import BlockBox, LevelGeom
 
 
@@ -113,7 +114,12 @@ class FluxSurfaceIntegralResult:
 
 @dataclass(frozen=True)
 class CylindricalFluxSurfaceIntegralResult:
-    """Materialized cylindrical flux components and geometric coordinates."""
+    """Materialized cylindrical flux components and geometric coordinates.
+
+    ``values`` always contains the ordinary bulk flux bins. When requested,
+    ``hi_mass_flux_g_s`` contains one signed, net H I flux per half-height,
+    in the order of ``heights``.
+    """
 
     values: np.ndarray
     radii: tuple[float, ...]
@@ -121,6 +127,18 @@ class CylindricalFluxSurfaceIntegralResult:
     geometric_sections: tuple[str, ...]
     components: tuple[str, ...]
     temperature_bins: tuple[float, ...] | None = None
+    has_hi_mass_flux: bool = False
+    hi_mass_flux_g_s: np.ndarray | None = field(init=False, default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.has_hi_mass_flux:
+            return
+        num_surfaces = len(self.heights)
+        ntemp = 1 if self.temperature_bins is None else len(self.temperature_bins) - 1
+        packed = self.values.reshape(num_surfaces, -1)
+        bulk_values = packed[:, :-1].reshape(_cylindrical_flux_shape(num_surfaces, ntemp))
+        object.__setattr__(self, "values", bulk_values)
+        object.__setattr__(self, "hi_mass_flux_g_s", packed[:, -1])
 
     @property
     def radius(self) -> float:

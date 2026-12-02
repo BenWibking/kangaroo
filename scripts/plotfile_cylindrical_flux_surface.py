@@ -26,9 +26,11 @@ if REPO_ROOT not in sys.path:
 
 from analysis import Runtime, run_console_main  # noqa: E402
 from analysis.dataset import open_dataset  # noqa: E402
+from analysis.hydrogen_eos import X_H  # noqa: E402
 from analysis.ops import CYLINDRICAL_FLUX_COMPONENTS as COMPONENTS  # noqa: E402
 from analysis.pipeline import pipeline  # noqa: E402
 from analysis.runtime import trace_phase  # noqa: E402
+from kangaroo.results import CylindricalFluxSurfaceIntegralResult  # noqa: E402
 from scripts.plotfile_flux_surface import (  # noqa: E402
     FIELD_CANDIDATES,
     MSUN_G,
@@ -45,6 +47,7 @@ from scripts.plotfile_flux_surface import (  # noqa: E402
 
 
 GEOMETRIC_SECTIONS = ("endcaps", "walls")
+INTERNAL_ENERGY_CANDIDATES = ("gasInternalEnergy", "internal_energy", "eint", "Eint")
 
 
 def _finite_heights(values: Iterable[float]) -> np.ndarray:
@@ -279,11 +282,20 @@ def main() -> int:
     p.add_argument("--bz")
     p.add_argument("--temperature")
     p.add_argument("--temperature-bins", nargs="+")
+    p.add_argument("--hi-mass-flux", action="store_true",
+                   help="also compute signed net EOS H I mass flux per half-height at fixed radius")
+    p.add_argument("--internal-energy", help="volumetric internal energy field for the EOS (erg/cm^3)")
     p.add_argument("--gamma", type=float, default=5.0 / 3.0)
     p.add_argument("--output-json")
     p.add_argument("--list-fields", action="store_true")
     p.add_argument("--progress", action="store_true")
     a, u = p.parse_known_args()
+    if "--split-ism-phases" in u:
+        p.error("--split-ism-phases was removed; use --hi-mass-flux for net atomic hydrogen flux")
+    if a.internal_energy is not None and not a.hi_mass_flux:
+        p.error("--internal-energy requires --hi-mass-flux")
+    if a.hi_mass_flux and (a.rmin_kpc is not None or a.rmax_kpc is not None):
+        p.error("--hi-mass-flux requires a fixed radius")
 
     rt = Runtime.from_parsed_args(a, unknown_args=u)
 
@@ -381,7 +393,7 @@ def main() -> int:
                 explicit=_parse_field_arg(getattr(a, role)),
                 available=available,
             )
-        if temperature_bins is not None:
+        if temperature_bins is not None or a.hi_mass_flux:
             temperature_name = _pick_field(
                 "temperature",
                 _parse_field_arg(a.temperature),
@@ -390,6 +402,13 @@ def main() -> int:
             )
             resolved, field_id, _ = ds.resolve_field(temperature_name)
             fields["temperature"] = (resolved, int(field_id))
+        if a.hi_mass_flux:
+            eint_name = _pick_field(
+                "internal-energy", _parse_field_arg(a.internal_energy), available,
+                candidates=INTERNAL_ENERGY_CANDIDATES,
+            )
+            resolved, field_id, _ = ds.resolve_field(eint_name)
+            fields["internal_energy"] = (resolved, int(field_id))
 
         print(
             "cylindrical flux surface fields: "
@@ -408,10 +427,9 @@ def main() -> int:
             magnetic_field = tuple(
                 pipe.field(fields[role][1]) for role in ("bx", "by", "bz")
             )
-            temperature = (
-                pipe.field(fields["temperature"][1])
-                if temperature_bins is not None
-                else None
+            temperature = pipe.field(fields["temperature"][1]) if "temperature" in fields else None
+            internal_energy = (
+                pipe.field(fields["internal_energy"][1]) if a.hi_mass_flux else None
             )
             flux = pipe.cylindrical_flux_surface_integral(
                 density,
@@ -423,23 +441,14 @@ def main() -> int:
                 height=heights,
                 temperature=temperature,
                 temperature_bins=temperature_bins,
+                hi_mass_flux=a.hi_mass_flux,
+                internal_energy=internal_energy,
                 gamma=float(a.gamma),
                 out="cylindrical_flux_surface_integral",
             )
         pipe.run(progress_bar=bool(a.progress))
 
         scan_count = max(len(radii), len(heights))
-        value_shape = (
-            (
-                scan_count,
-                2,
-                len(temperature_bins) - 1,
-                len(GEOMETRIC_SECTIONS),
-                len(COMPONENTS),
-            )
-            if temperature_bins is not None
-            else (scan_count, 2, len(GEOMETRIC_SECTIONS), len(COMPONENTS))
-        )
         values = rt.get_task_chunk_array(
             step=0,
             level=0,
@@ -449,7 +458,17 @@ def main() -> int:
             dtype=np.float64,
             dataset=ds,
         )
-        values = values.reshape(value_shape)
+        hi_profile = None
+        if flux.has_hi_mass_flux:
+            materialized = CylindricalFluxSurfaceIntegralResult(
+                values, flux.radii, flux.heights, flux.geometric_sections,
+                flux.components, flux.temperature_bins, flux.has_hi_mass_flux,
+            )
+            values, hi_profile = materialized.values, materialized.hi_mass_flux_g_s
+        shape_prefix = (scan_count, len(SIGN_BINS))
+        if temperature_bins is not None:
+            shape_prefix += (len(temperature_bins) - 1,)
+        values = values.reshape((*shape_prefix, len(GEOMETRIC_SECTIONS), len(COMPONENTS)))
         if len(radii) > 1:
             rows_and_derived = [
                 _flux_rows_and_derived(
@@ -471,6 +490,9 @@ def main() -> int:
             ]
 
         flux_rows, first_derived = rows_and_derived[0]
+        if hi_profile is not None:
+            for row, net_hi in zip(flux_rows, hi_profile, strict=True):
+                row["hi_mass_flux_g_s"] = float(net_hi)
         flux_rows_by_radius = []
         derived_by_radius = {
             "mass_flux_msun_per_yr_by_radius": [],
@@ -571,6 +593,12 @@ def main() -> int:
             "derived": derived,
         }
 
+        if hi_profile is not None:
+            result.update(
+                hi_mass_flux_g_s=float(hi_profile[0]) if scan_count == 1 else None,
+                hi_mass_flux_model="QED VI equilibrium EOS: rho_HI = X_H * rho * clip(1 - n_e/n_H, 0, 1)",
+                hydrogen_mass_fraction=X_H,
+            )
         print(json.dumps(result, indent=2, sort_keys=True))
         if a.output_json:
             with open(a.output_json, "w", encoding="utf-8") as f:

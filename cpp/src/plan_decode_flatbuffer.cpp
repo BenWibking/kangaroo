@@ -231,6 +231,7 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
     out.temperature_bins = p.temperature_bins;
     out.num_heights = static_cast<std::size_t>(p.num_heights);
     out.gamma = p.gamma;
+    out.hi_mass_fraction_expression = p.hi_mass_fraction_expression;
     return out;
   }
   case fb::KernelParams::ToomreProfileParams: {

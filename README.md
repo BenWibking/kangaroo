@@ -184,6 +184,33 @@ mass. The plotting command writes `temperature_density.png` beside it and
 requires only the JSON. On large plotfiles, increase bin counts cautiously:
 partial histograms use memory proportional to blocks per level × bins per plot.
 
+### Cylindrical H I mass flux by height
+
+Set `hi_mass_flux=True` on `cylindrical_flux_surface_integral` and pass
+`temperature` and volumetric `internal_energy`, or use `--hi-mass-flux`
+with a fixed radius in the plotfile script:
+
+```bash
+pixi run -e pixi-hpx python scripts/plotfile_cylindrical_flux_surface.py /path/to/plt000100 \
+  --radius-kpc 8 --zmin-kpc 0.1 --zmax-kpc 10 --nbins 32 \
+  --hi-mass-flux --output-json flux_hi.json
+```
+
+The script recognizes `temperature` and `gasInternalEnergy` by default;
+`--temperature` and `--internal-energy` override the fields. Set
+`KANGAROO_HI_MASS_FLUX=1` for the `cylindrical-flux` batch command.
+
+The diagnostic uses the same equilibrium EOS as the H I column map to
+estimate `rho_HI = X_H * rho * clip(1 − n_e/n_H, 0, 1)`. It computes one
+net flux per half-height, summing walls and both endcaps with outward
+normals (positive means net outflow). It skips cells with invalid EOS inputs
+and is independent of the optional bulk temperature bins. All ordinary
+bulk flux outputs remain unchanged; there are no H I/non-H I splits.
+
+The curve is `result.hi_mass_flux_g_s` in Python, ordered like `result.heights`.
+In JSON, each `fluxes_by_height` row adds a `hi_mass_flux_g_s` scalar. A
+single-height run also has a top-level scalar.
+
 ### Edge-on H I column density
 
 On a compute node, run the H I projection directly in `pixi-hpx`:
