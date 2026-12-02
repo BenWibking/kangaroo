@@ -1324,6 +1324,7 @@ void data_release_consumed_inputs_local_impl(
   DataServiceLocal data_service(run_id);
   auto chunk_store = data_service.resolve_chunk_store();
   const DatasetHandle* dataset = data_service.resolve_dataset();
+  const auto ctx = run_id != 0 ? execution_context_shared(run_id) : nullptr;
   if (chunk_store == nullptr) {
     throw std::runtime_error("chunk store not initialized");
   }
@@ -1350,10 +1351,10 @@ void data_release_consumed_inputs_local_impl(
       }
 
       chunk_store->consumer_counts.erase(count_it);
-      const bool dataset_backed = dataset != nullptr && dataset->has_chunk(entry.ref);
-      const bool produced_by_plan =
-          run_id != 0 && execution_context_may_produce_chunk(run_id, entry.ref);
-      if (!dataset_backed || produced_by_plan) {
+      const bool temporary = ctx && ctx->plan.releases_field(entry.ref.field);
+      if (!temporary &&
+          (!dataset || !dataset->has_chunk(entry.ref) ||
+           (run_id != 0 && execution_context_may_produce_chunk(run_id, entry.ref)))) {
         continue;
       }
 

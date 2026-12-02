@@ -28,6 +28,12 @@ class BoxSpatialIndex {
 
   bool contains(const int32_t cell[3]) const { return intersects(cell, cell); }
 
+  template <typename Visitor>
+  void visit_intersections(const int32_t lo[3], const int32_t hi[3],
+                           Visitor &&visit) const {
+    if (!nodes_.empty()) visit_node(0, lo, hi, visit);
+  }
+
   // Null for an empty level.
   const BlockBox *bounds() const {
     return nodes_.empty() ? nullptr : &nodes_.front().bounds;
@@ -87,6 +93,23 @@ class BoxSpatialIndex {
     }
     return node.right == 0 || intersects_node(node.left, lo, hi) ||
            intersects_node(node.right, lo, hi);
+  }
+
+  template <typename Visitor>
+  void visit_node(std::size_t index, const int32_t lo[3], const int32_t hi[3],
+                  Visitor &visit) const {
+    const auto &node = nodes_[index];
+    const auto &b = node.bounds;
+    if (b.lo.x > hi[0] || b.hi.x < lo[0] || b.lo.y > hi[1] || b.hi.y < lo[1] ||
+        b.lo.z > hi[2] || b.hi.z < lo[2]) {
+      return;
+    }
+    if (node.right == 0) {
+      visit(b);
+    } else {
+      visit_node(node.left, lo, hi, visit);
+      visit_node(node.right, lo, hi, visit);
+    }
   }
 
   std::vector<Node> nodes_;

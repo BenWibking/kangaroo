@@ -3,6 +3,7 @@
 #include "kangaroo/default_kernels.hpp"
 #include "kangaroo/plan_decode.hpp"
 #include "perfetto_trace_minimal.pb.h"
+#include "worker_projection_support.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +40,8 @@
 #include <hpx/include/resource_partitioner.hpp>
 #include <hpx/runtime_distributed/find_localities.hpp>
 #include <hpx/runtime_local/get_locality_id.hpp>
+#include <hpx/runtime_local/get_os_thread_count.hpp>
+#include <hpx/runtime_local/get_worker_thread_num.hpp>
 #include <hpx/runtime.hpp>
 
 namespace kangaroo {
@@ -1223,6 +1226,18 @@ std::shared_ptr<ExecutionContext> build_execution_context_impl(int32_t run_id,
       if (tmpl.kernel == "particle_cic_projection_accumulate") {
         needs_particle_box_indices = true;
       }
+      if (is_worker_projection_accumulate(tmpl.kernel) ||
+          is_worker_projection_finalize(tmpl.kernel)) {
+        const auto pixels = worker_projection_pixels(tmpl.params);
+        const auto id = worker_projection_accumulator_id(tmpl.params);
+        auto [it, inserted] = ctx->projection_images.try_emplace(id);
+        if (inserted) {
+          it->second.pixels = pixels;
+          it->second.workers.resize(hpx::get_os_thread_count());
+        } else if (it->second.pixels != pixels) {
+          throw std::runtime_error("worker projection accumulator image size mismatch");
+        }
+      }
     }
   }
   if (needs_particle_box_indices) {
@@ -1285,21 +1300,14 @@ bool graph_template_contains_output_block(const TaskTemplateIR& tmpl, const Chun
 bool template_may_produce_chunk(const TaskTemplateIR& tmpl,
                                 const RunMeta& meta,
                                 const ChunkRef& ref) {
-  if (tmpl.domain.step != ref.step || tmpl.domain.level != ref.level) {
+  if (tmpl.domain.step != ref.step || tmpl.domain.level != ref.level ||
+      std::none_of(tmpl.outputs.begin(), tmpl.outputs.end(), [&](const auto &output) {
+        return output.field.field == ref.field && output.field.version == ref.version;
+      })) {
     return false;
   }
-  const bool block_matches =
-      tmpl.plane == ExecPlane::Graph ? graph_template_contains_output_block(tmpl, ref)
-                                     : domain_contains_block(tmpl.domain, meta, ref);
-  if (!block_matches) {
-    return false;
-  }
-  for (const auto& output : tmpl.outputs) {
-    if (output.field.field == ref.field && output.field.version == ref.version) {
-      return true;
-    }
-  }
-  return false;
+  return tmpl.plane == ExecPlane::Graph ? graph_template_contains_output_block(tmpl, ref)
+                                        : domain_contains_block(tmpl.domain, meta, ref);
 }
 
 bool context_may_produce_chunk(const ExecutionContext& ctx, const ChunkRef& ref) {
@@ -1402,6 +1410,34 @@ bool execution_context_may_produce_chunk(int32_t run_id, const ChunkRef& ref) {
   return context_may_produce_chunk(*execution_context_shared(run_id), ref);
 }
 
+std::span<double> worker_projection_image(int32_t run_id, int32_t id) {
+  const auto ctx = execution_context_shared(run_id);
+  auto &state = ctx->projection_images.at(id);
+  auto &image = state.workers.at(hpx::get_worker_thread_num());
+  if (image.empty()) image.resize(state.pixels, 0.0);
+  return image;
+}
+
+std::vector<double> take_local_projection_image(int32_t run_id, int32_t id) {
+  const auto ctx = execution_context_shared(run_id);
+  const auto it = ctx->projection_images.find(id);
+  if (it == ctx->projection_images.end()) {
+    throw std::runtime_error("worker projection finalizer has no accumulator");
+  }
+  // The finalization stage depends on all projection block tasks.
+  auto workers = std::move(it->second.workers);
+  std::vector<double> image;
+  for (auto &worker : workers) {
+    if (image.empty()) {
+      image = std::move(worker);
+    } else if (!worker.empty()) {
+      std::transform(image.begin(), image.end(), worker.begin(), image.begin(),
+                     std::plus<double>{});
+    }
+  }
+  return image;
+}
+
 void erase_execution_context(int32_t run_id) {
   std::lock_guard<std::mutex> lock(g_ctx_mutex);
   g_execution_contexts.erase(run_id);
@@ -1493,6 +1529,7 @@ void release_console_worker_action() {
 
 HPX_PLAIN_ACTION(kangaroo::set_execution_context_action, kangaroo_set_execution_context_action)
 HPX_PLAIN_ACTION(kangaroo::completed_tasks_action, kangaroo_completed_tasks_action)
+HPX_PLAIN_ACTION(kangaroo::take_local_projection_image, kangaroo_take_local_projection_image_action)
 HPX_PLAIN_ACTION(kangaroo::erase_execution_context_action, kangaroo_erase_execution_context_action)
 HPX_PLAIN_ACTION(kangaroo::preload_action, kangaroo_preload_action)
 HPX_PLAIN_ACTION(kangaroo::set_event_log_action, kangaroo_set_event_log_action)
@@ -1502,6 +1539,31 @@ HPX_PLAIN_ACTION(kangaroo::set_perfetto_metrics_sampling_active_action,
 HPX_PLAIN_ACTION(kangaroo::release_console_worker_action, kangaroo_release_console_worker_action)
 
 namespace kangaroo {
+
+hpx::future<void> collect_worker_projection(int32_t run_id, int32_t id,
+                                            std::span<std::uint8_t> output) {
+  // Pull one final image per locality. Do not gather all images simultaneously.
+  return hpx::async([run_id, id, output]() {
+    std::fill(output.begin(), output.end(), std::uint8_t{0});
+    const auto here = hpx::find_here();
+    for (const auto &locality : hpx::find_all_localities()) {
+      const auto image = locality == here
+          ? take_local_projection_image(run_id, id)
+          : hpx::async<::kangaroo_take_local_projection_image_action>(locality, run_id, id).get();
+      if (image.empty()) continue;
+      if (image.size() != output.size() / sizeof(double)) {
+        throw std::runtime_error("worker projection finalizer image size mismatch");
+      }
+      for (std::size_t pixel = 0; pixel < image.size(); ++pixel) {
+        auto *dest = output.data() + pixel * sizeof(double);
+        double value;
+        std::memcpy(&value, dest, sizeof(double));
+        value += image[pixel];
+        std::memcpy(dest, &value, sizeof(double));
+      }
+    }
+  });
+}
 
 Runtime::Runtime() {
   init_event_log_from_env();
@@ -1575,6 +1637,26 @@ int32_t Runtime::alloc_field_id(const std::string&) {
 
 void Runtime::mark_field_persistent(int32_t fid, const std::string& name) {
   persistent_fields_[fid] = name;
+}
+
+void Runtime::release_outputs() {
+  if (g_active_plan_runs.load(std::memory_order_acquire) > 0) {
+    throw std::runtime_error("cannot release outputs while a plan run is in progress");
+  }
+  if (!retained_output_run_ids_.empty()) {
+    ensure_hpx_started();
+    const auto localities = hpx::find_all_localities();
+    for (int32_t run_id : retained_output_run_ids_) {
+      hpx::lcos::broadcast<::kangaroo_erase_execution_context_action>(
+          localities, run_id).get();
+      if (preload_run_id_ == run_id) {
+        preload_run_id_ = 0;
+      }
+    }
+  }
+  retained_output_run_id_ = 0;
+  retained_output_run_ids_.clear();
+  persistent_fields_.clear();
 }
 
 KernelRegistry& Runtime::kernels() {
@@ -1879,6 +1961,9 @@ ChunkBuffer Runtime::get_task_chunk(int32_t step,
       ctx = execution_context_shared(run_id);
     } catch (...) {
       continue;
+    }
+    if (ctx->plan.releases_field(ref.field)) {
+      continue;  // Internal buffers are not part of the retained results.
     }
     if (context_may_produce_chunk(*ctx, ref) || ctx->dataset.has_chunk(ref) ||
         persistent_fields_.contains(ref.field)) {

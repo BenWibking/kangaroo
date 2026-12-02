@@ -157,8 +157,9 @@ def graph_reduce_spec(
 class GraphReductionBuilder:
     """Lower graph reductions while owning their stages and producer edges."""
 
-    def __init__(self, ctx: LoweringContext) -> None:
+    def __init__(self, ctx: LoweringContext, *, release_intermediates: bool = False) -> None:
         self.ctx = ctx
+        self.release_intermediates = release_intermediates
         self.stages: list[Stage] = []
         self._producers: dict[int, Stage] = {}
 
@@ -220,7 +221,7 @@ class GraphReductionBuilder:
             num_groups = len(output_blocks)
             output_field = (
                 current.field
-                if num_groups == 1
+                if num_groups == 1 and not self.release_intermediates
                 else self.ctx.temp_field(temporary_name.format(round=round_index))
             )
             stage = self.ctx.stage(
@@ -238,7 +239,7 @@ class GraphReductionBuilder:
                 kernel=kernel,
                 domain=self.ctx.domain(step=step, level=current.level),
                 inputs=[current.field],
-                outputs=[OutputRef(output_field, output_buffer)],
+                outputs=[OutputRef(output_field, output_buffer, self.release_intermediates)],
                 deps=DependencyRule(),
                 params=params,
                 graph_reduce=graph_reduce_spec(
@@ -335,7 +336,7 @@ class GraphReductionBuilder:
                         blocks=[output_block] if explicit_blocks else None,
                     ),
                     inputs=[left_ref, right_ref],
-                    outputs=[OutputRef(output_field, output_buffer)],
+                    outputs=[OutputRef(output_field, output_buffer, self.release_intermediates)],
                     deps=DependencyRule(),
                     params=params,
                     graph_reduce=graph_reduce_spec(

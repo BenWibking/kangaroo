@@ -56,6 +56,8 @@ EXPECTED_DEFAULT_KERNELS = {
     "particle_value_counts_reduce",
     "plotfile_load",
     "uniform_projection_accumulate",
+    "uniform_projection_worker_accumulate",
+    "uniform_projection_worker_finalize",
     "uniform_slice",
     "uniform_slice_add",
     "uniform_slice_cellavg_accumulate",

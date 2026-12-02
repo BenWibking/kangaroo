@@ -262,6 +262,9 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
     out.rect = copy_array<double, 4>(p.rect, "projection rect");
     out.resolution =
         copy_array<int32_t, 2>(p.resolution, "projection resolution");
+    out.accumulator_id = p.accumulator_id;
+    out.expression = p.expression;
+    out.variables = p.variables;
     return out;
   }
   case fb::KernelParams::FieldExprParams: {
@@ -354,6 +357,10 @@ PlanIR decode_plan_flatbuffer(std::span<const std::uint8_t> payload) {
   const auto *input = fb::GetPlan(payload.data());
 
   PlanIR plan;
+  if (const auto *fields = input->release_after_last_use()) {
+    plan.release_after_last_use.assign(fields->begin(), fields->end());
+    std::sort(plan.release_after_last_use.begin(), plan.release_after_last_use.end());
+  }
   // Read inline boxes from the verified buffer to avoid an intermediate copy.
   if (const auto *lists = input->shared_covered_boxes()) {
     plan.shared_covered_boxes.reserve(lists->size());
