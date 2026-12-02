@@ -35,6 +35,7 @@ from .ops import (
     Histogram1D,
     Histogram2D,
     ParticleCICProjection,
+    SkyProjection,
     ToomreQProfile,
     UniformProjection,
     UniformSlice,
@@ -1111,6 +1112,44 @@ class Pipeline:
         self._append_fragment(fragment)
         out_field = self._sink_fields(fragment)[-1]
         return FieldHandle(self, out_field, out_name)
+
+    def sky_projection(
+        self,
+        field: int | FieldHandle | None = None,
+        *,
+        observer: tuple[float, float, float],
+        toward_center: tuple[float, float, float],
+        north: tuple[float, float, float],
+        nside: int,
+        distance_bounds: tuple[float, float | None] = (0.0, None),
+        expression: str | None = None,
+        variables: dict[str, int | FieldHandle] | None = None,
+        out: str | None = None,
+    ) -> FieldHandle:
+        """Integrate a cell field along one ray per HEALPix RING pixel.
+
+        The observer and distance bounds are in plotfile coordinates (cm for
+        MW Phase3); the output is in input units times path length. Use a
+        field or a fused expression with 1–8 variables. Requires streaming.
+        """
+        if expression is not None or variables is not None:
+            if (field is not None or not expression or not expression.strip()
+                    or not variables or len(variables) > 8):
+                raise ValueError(
+                    "a fused sky projection requires an expression and 1–8 variables instead of a field"
+                )
+        elif field is None:
+            raise ValueError("a sky projection requires a field or expression")
+        out_name = out or self._unique_name("sky_projection")
+        fragment = SkyProjection(
+            field=None if field is None else self._as_field_id(field),
+            observer=observer, toward_center=toward_center, north=north,
+            nside=nside, distance_bounds=distance_bounds, out_name=out_name,
+            expression=expression or "",
+            variables=tuple((name, self._as_field_id(value)) for name, value in (variables or {}).items()),
+        ).lower(self._ctx)
+        self._append_fragment(fragment)
+        return FieldHandle(self, self._sink_fields(fragment)[-1], out_name)
 
     def particle_cic_projection(
         self,

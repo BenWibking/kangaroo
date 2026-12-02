@@ -4,6 +4,7 @@
 #include "kernel_expression_support.hpp"
 #include "kernel_param_support.hpp"
 #include "projection_kernel_support.hpp"
+#include "sky_projection.hpp"
 
 #include "kangaroo/runtime.hpp"
 
@@ -499,6 +500,8 @@ void register_grid_kernels(KernelRegistry &registry) {
           accumulate_projection(level, block, params, read,
                                 [&](std::size_t pixel, double value) { image[pixel] += value; });
         });
+    register_worker_projection.operator()<SkyProjectionParams>(
+        "sky_projection_worker_accumulate", "sky_projection_worker_finalize", accumulate_sky_projection);
 
     /**
      * @brief Evaluates a scalar field expression independently in every grid

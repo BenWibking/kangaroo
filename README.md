@@ -184,6 +184,88 @@ mass. The plotting command writes `temperature_density.png` beside it and
 requires only the JSON. On large plotfiles, increase bin counts cautiously:
 partial histograms use memory proportional to blocks per level × bins per plot.
 
+### Edge-on H I column density
+
+On a compute node, run the H I projection directly in `pixi-hpx`:
+
+```bash
+pixi run -e pixi-hpx python scripts/plotfile_hi_column.py /path/to/plt000100 \
+  --axis x --rect-kpc -18 -6 18 6 --los-kpc -20 20 \
+  --resolution 256 64 --output-prefix results/hi_edge_on --progress
+```
+
+The line of sight is `x` (image axes `y, z`) or `y` (image axes `x, z`),
+with `z` assumed to be the disk normal. If the crop and LOS bounds are omitted,
+the full plotfile domain is used. The streaming executor evaluates H I inside
+each block task and accumulates directly into one reusable image per HPX worker.
+There is no derived H I grid or partial image per AMR block. The sum can vary
+slightly with task scheduling; it is not bitwise reproducible. A full line of
+sight runs as a single projection by default.
+
+This follows [QED VI §2.3](https://arxiv.org/abs/2610.35115): it infers the
+cell's electron abundance from the equilibrium EOS using `gasDensity`,
+`gasInternalEnergy` (thermal energy **per volume**), and `temperature` in cgs.
+It projects `n_H × clip(1 − x_e, 0, 1)`, not the paper's binary neutral-phase
+cut. Helium electrons can make this estimate slightly low. The calculation
+inherits the snapshot's equilibrium and shielding assumptions; it does not
+recalculate the ionization state with a different cooling table or model 21 cm
+radiative transfer.
+
+`PREFIX.npz` stores the linear H I column in cm⁻² (z index first, horizontal
+index second), the pixel edges, and the LOS bounds. `PREFIX.png` shows the same
+map on a logarithmic color scale.
+
+### Intrinsic Hα surface brightness
+
+```bash
+pixi run -e pixi-hpx python scripts/plotfile_halpha.py /path/to/plt000100 \
+  --eos --axis x --rect-kpc -18 -18 18 18 --los-kpc -20 20 \
+  --resolution 2048 2048 --output-prefix results/halpha_edge_on --progress
+```
+
+The streaming projection integrates `hν × α_eff(T) × n_e × n_p` using the
+case-B fit in [Hu et al. (2024), §2.2](https://doi.org/10.1093/mnras/stae2241).
+It excludes `T < 1000 K` and densities above the paper's `10 ρ_crit` (about
+`1.67e-20 g/cm³`; override with `--max-density`). The NPZ stores intrinsic
+luminosity per pixel in erg/s and unattenuated surface brightness in
+`erg s^-1 cm^-2 arcsec^-2`, with the vertical pixel index first. The PNG is a
+logarithmic preview. No dust, collisional excitation, or SFR calibration is
+applied.
+
+For a plotfile with explicit electron and proton number densities in cm⁻³,
+use `--species NE_FIELD NP_FIELD`. With `--eos`, the same equilibrium EOS as
+for H I estimates `n_e`, and `n_p ≈ min(n_e, n_H)` assumes hydrogen ionizes
+before helium. This is an approximation; it cannot recover stellar H II
+regions missing from a snapshot's ionization state. The paper's correction
+for lagged species updates in its own photoionization algorithm is not applied.
+
+### All-sky Hα and H I from inside the disk
+
+Run on a compute node. This example puts the observer at `(8.2, 0, 0)` kpc,
+sets longitude zero toward the origin, and integrates up to 1 kpc in every
+sky direction. Increase `--distance-max-kpc` for a deeper map, or omit it to
+trace to the plotfile boundary. A short distance cut reduces the data read by
+the projection, but opening a large Phase3 plotfile still checks its FAB files.
+
+```bash
+pixi run -e pixi-hpx python scripts/plotfile_sky_projection.py /path/to/plt0840000 \
+  --observer-kpc 8.2 0 0 --toward-center -1 0 0 --north 0 0 1 \
+  --distance-max-kpc 1 --nside 64 --mollweide --progress \
+  --output-prefix results/phase3_sky --hpx:threads=16
+```
+
+`PREFIX.npz` contains HEALPix RING arrays `hi_column_density_cm2` and
+`halpha_surface_brightness_erg_s_cm2_arcsec2`, together with the observer
+frame, distance range, and tracer configuration. `--mollweide` optionally
+writes separate PNG previews. Both tracers use the EOS by default; pass
+`--halpha-species NE_FIELD NP_FIELD` if the plotfile provides those number
+densities, or `--tracer halpha` / `--tracer hi` for only one map.
+
+`Pipeline.sky_projection` can integrate any cell field or fused expression
+using the streaming executor and finest available AMR cells. It samples one
+ray per angular pixel center; check resolution convergence for compact sources.
+See the [operator design](plans/SKY_PROJECTION_OPERATOR_PLAN.md).
+
 ### Plot completed results
 
 Plotting commands use NumPy and Matplotlib from the same `pixi-hpx` environment

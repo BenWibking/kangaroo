@@ -158,6 +158,18 @@ table ParticleHistogramParams { edges:[double]; density:bool; }
 table TopKModesParams { k:long; }
 table SliceFinalizeParams { pixel_area:double = 1.0; }
 
+table SkyProjectionParams {
+  observer:[double];
+  longitude_zero:[double];
+  east:[double];
+  north:[double];
+  distance_bounds:[double];
+  nside:int;
+  accumulator_id:int = -1;
+  expression:string;
+  variables:[string];
+}
+
 union KernelParams {
   AmrSubboxPackParams,
   GradStencilParams,
@@ -179,7 +191,8 @@ union KernelParams {
   FiniteOnlyParams,
   ParticleHistogramParams,
   TopKModesParams,
-  SliceFinalizeParams
+  SliceFinalizeParams,
+  SkyProjectionParams
 }
 
 table TaskTemplate {
