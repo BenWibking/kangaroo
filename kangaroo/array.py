@@ -737,18 +737,22 @@ class Array(LazyValue):
         energy: "Array",
         passive_scalar: "Array",
         magnetic_field: tuple["Array", "Array", "Array"],
-        radius: float,
+        radius: float | Sequence[float],
         height: float | Sequence[float],
         temperature: "Array | None" = None,
         temperature_bins: Sequence[float] | None = None,
+        hi_mass_flux: bool = False,
+        internal_energy: "Array | None" = None,
         gamma: float = 5.0 / 3.0,
     ) -> "CylindricalFluxSurfaceIntegral":
-        """Build a lazy cylindrical flux-surface integral using this density."""
+        """Build a lazy cylindrical flux integral with optional net H I mass flux."""
 
         self._require_unbounded_amr("cylindrical_flux_surface_integral")
         operands = [*momentum, energy, passive_scalar, *magnetic_field]
         if temperature is not None:
             operands.append(temperature)
+        if internal_energy is not None:
+            operands.append(internal_energy)
         for operand in operands:
             self._require_array(operand)
         handle = self.dataset._pipeline.cylindrical_flux_surface_integral(
@@ -761,6 +765,8 @@ class Array(LazyValue):
             height=height,
             temperature=None if temperature is None else temperature._field_handle,
             temperature_bins=temperature_bins,
+            hi_mass_flux=hi_mass_flux,
+            internal_energy=None if internal_energy is None else internal_energy._field_handle,
             gamma=gamma,
             reduce_fan_in=config.get("reduction.fan_in"),
         )
@@ -1566,6 +1572,7 @@ class CylindricalFluxSurfaceIntegral(LazyValue):
             self._handle.geometric_sections,
             self._handle.components,
             self._handle.temperature_bins,
+            getattr(self._handle, "has_hi_mass_flux", False),
         )
 
     def _requested_fields(self) -> tuple[tuple[int, ...], tuple[int, ...]]:

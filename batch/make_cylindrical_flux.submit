@@ -66,6 +66,10 @@ PROGRESS_ARGS=()
 if [[ "${KANGAROO_PROGRESS:-0}" == "1" ]]; then
   PROGRESS_ARGS+=(--progress)
 fi
+HI_ARGS=()
+if [[ "${KANGAROO_HI_MASS_FLUX:-0}" == "1" ]]; then
+  HI_ARGS+=(--hi-mass-flux)
+fi
 if [[ -n "${KANGAROO_EVENT_LOG:-}" ]]; then
   mkdir -p event_logs
   if [[ "$KANGAROO_EVENT_LOG" == "1" || "$KANGAROO_EVENT_LOG" == "auto" ]]; then
@@ -116,6 +120,7 @@ kangaroo_launch \
   --scalar scalar_0 \
   --bx x-BField --by y-BField --bz z-BField \
   ${PROGRESS_ARGS[@]+"${PROGRESS_ARGS[@]}"} \
+  ${HI_ARGS[@]+"${HI_ARGS[@]}"} \
   --output-json "$OUTPUT_JSON"
 
 date

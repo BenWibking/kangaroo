@@ -60,6 +60,7 @@ class CylindricalFluxParams:
     num_heights: int = 0
     gamma: float = 5.0 / 3.0
     covered_boxes: CoveredBoxes = ()
+    hi_mass_fraction_expression: str = ""
 
 
 @dataclass(frozen=True)

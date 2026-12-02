@@ -104,6 +104,7 @@ table CylindricalFluxParams {
   temperature_bins:[double];
   num_heights:ulong;
   gamma:double = 1.6666666666666667;
+  hi_mass_fraction_expression:string;
 }
 table ToomreProfileParams {
   radial_edges:[double];
