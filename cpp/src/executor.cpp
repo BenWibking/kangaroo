@@ -1590,6 +1590,7 @@ void validate_plan_kernel_contracts(const PlanIR& plan,
     int32_t accumulate = -1;
     int32_t finalize = -1;
     std::size_t pixels = 0;
+    bool sky = false;
   };
   std::unordered_map<int32_t, ProjectionStages> projections;
   for (std::size_t i = 0; i < plan.stages.size(); ++i) {
@@ -1612,11 +1613,15 @@ void validate_plan_kernel_contracts(const PlanIR& plan,
       if (!accum && !final) continue;
       const auto id = worker_projection_accumulator_id(tmpl.params);
       const auto pixels = worker_projection_pixels(tmpl.params);
+      const auto* sky_params = std::get_if<SkyProjectionParams>(&tmpl.params);
+      const bool sky = sky_params != nullptr;
+      if (sky) validate_sky_projection_geometry(*sky_params);
       auto [it, inserted] = projections.try_emplace(id);
       auto& stages = it->second;
       if (inserted) {
         stages.pixels = pixels;
-      } else if (stages.pixels != pixels) {
+        stages.sky = sky;
+      } else if (stages.pixels != pixels || stages.sky != sky) {
         throw std::runtime_error("inconsistent worker projection accumulator");
       }
       auto& owner = accum ? stages.accumulate : stages.finalize;
@@ -1626,6 +1631,13 @@ void validate_plan_kernel_contracts(const PlanIR& plan,
                      !tmpl.domain.blocks || tmpl.domain.blocks->size() != 1)) ||
           (owner >= 0 && (!accum || owner != static_cast<int32_t>(i)))) {
         throw std::runtime_error("invalid worker projection stage or task template");
+      }
+      if (sky && final) {
+        const auto& buffer = tmpl.outputs[0].buffer;
+        if (buffer.scalar != ScalarType::kF64 || buffer.shape_kind != ShapeRuleKind::kFixed ||
+            buffer.fixed_extents.size() != 1 || buffer.fixed_extents[0] != pixels) {
+          throw std::runtime_error("sky projection output must be an f64 HEALPix vector");
+        }
       }
       owner = static_cast<int32_t>(i);
     }
