@@ -266,6 +266,25 @@ using the streaming executor and finest available AMR cells. It samples one
 ray per angular pixel center; check resolution convergence for compact sources.
 See the [operator design](plans/SKY_PROJECTION_OPERATOR_PLAN.md).
 
+#### Lossless sky-map downloads
+
+Use `scripts/sky_map_openzl.py` to shrink a sky-map NPZ for transfer and
+rebuild a NumPy-readable NPZ at the destination:
+
+```bash
+python scripts/sky_map_openzl.py compress nside2048.npz nside2048.openzl.zip
+python scripts/sky_map_openzl.py decompress nside2048.openzl.zip nside2048-restored.npz
+```
+
+The helper needs only Python's standard library and the OpenZL `zli` CLI
+(tested with 0.3.0) on both machines. Use `--zli /path/to/zli` if needed, or
+activate the `openzl` Spack environment on Riker. Level 6 is the default. All
+NPY members, including metadata, are restored byte-for-byte; the ZIP container
+itself is rebuilt. The PNG previews are separate files. Set `TMPDIR` to a
+scratch location with room for one raw map and its compressed stream at a time
+(about 700 MiB for `nside=2048`). Existing outputs are not replaced unless you
+pass `--force`.
+
 ### Plot completed results
 
 Plotting commands use NumPy and Matplotlib from the same `pixi-hpx` environment
