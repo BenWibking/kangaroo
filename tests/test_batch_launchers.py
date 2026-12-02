@@ -72,6 +72,16 @@ def test_batch_uses_vendored_hpx(checkout: Path, script: str) -> None:
     assert "hpx.stacks.use_guard_pages=0" in captured["hpx_args"]
 
 
+@pytest.mark.parametrize("script", ["make_cylindrical_flux.submit", "make_cylindrical_radial_flux.submit"])
+def test_batch_enables_hi_mass_flux_only_for_height_scan(checkout: Path, script: str) -> None:
+    for setting in ("0", "1"):
+        result = run_batch(checkout, script, KANGAROO_HI_MASS_FLUX=setting)
+        assert result.returncode == 0, result.stderr
+        captured = json.loads((checkout / "capture.json").read_text())
+        expected = setting == "1" and script == "make_cylindrical_flux.submit"
+        assert ("--hi-mass-flux" in captured["args"]) == expected
+
+
 @pytest.mark.parametrize("overrides", [{"SLURM_NNODES": "2"}, {"SLURM_NTASKS": "2"}])
 def test_pixi_batch_rejects_distributed_allocation(checkout: Path, overrides: dict) -> None:
     result = run_batch(checkout, "make_projection.submit", **overrides)

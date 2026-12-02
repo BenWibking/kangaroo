@@ -869,6 +869,64 @@ def test_cylindrical_flux_surface_integral_runtime_outputs_endcaps_and_walls() -
     assert np.allclose(raw, expected)
 
 
+@pytest.mark.parametrize(
+    "electron_abundance,neutral_fraction",
+    [(-0.1, 1.), (0.25, 0.75), (1.1, 0.), (None, 0.)],
+)
+@pytest.mark.parametrize("temperature_bins", [None, (0., 5e3, 2e4), (0., 5e3)])
+def test_cylindrical_net_hi_flux_by_height(electron_abundance, neutral_fraction, temperature_bins) -> None:
+    from analysis.hydrogen_eos import GAMMA, K_B_CGS, M_U_G, X_H, Y_HE
+
+    rt = Runtime()
+    level = LevelMeta(
+        geom=LevelGeom(dx=(1., 1., 1.), x0=(0., -0.5, 0.), ref_ratio=1),
+        boxes=[BlockBox((0, 0, 0), (0, 0, 0))],
+    )
+    runmeta = _runmeta_with_step_index(0, [level])
+    ds = open_dataset("memory://cylflux-hi", runmeta=runmeta, runtime=rt)
+    rho, temperature = 2e-24, 1e4
+    mu_inv = (1 + (electron_abundance or 0.)) * X_H + Y_HE / 4
+    eint = rho * K_B_CGS * temperature * mu_inv / ((GAMMA - 1) * M_U_G)
+    momz = -4e-18 if electron_abundance == -0.1 else 4e-18
+    bx, by, bz = 1e-6, 2e-6, 3e-6
+    energy = eint + 0.5 * (momz**2 / rho + bx**2 + by**2 + bz**2)
+    state = _one_cell_state(rho=rho, momx=0., energy=energy, scalar=rho, bz=bz)
+    for field, value in ((4, momz), (7, bx), (8, by), (10, temperature)):
+        state[field] = np.full((1, 1, 1), value)
+    state[11] = np.full((1, 1, 1), eint if electron_abundance is not None else np.nan)
+    for fid, values in state.items():
+        ds.register_field(f"f{fid}", fid)
+        _set_block_double(ds, step=0, level=0, field=fid, block=0, values=values)
+
+    pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=ds)
+    geometry = dict(momentum=(2, 3, 4), energy=5, passive_scalar=6,
+                    magnetic_field=(7, 8, 9), radius=0.5, height=(0.25, 0.5),
+                    temperature=10, temperature_bins=temperature_bins)
+    with pytest.raises(ValueError, match="requires temperature and volumetric internal_energy"):
+        pipe.cylindrical_flux_surface_integral(1, **geometry, hi_mass_flux=True)
+    with pytest.raises(ValueError, match="requires a fixed radius"):
+        pipe.cylindrical_flux_surface_integral(
+            1, **(geometry | {"radius": (0.4, 0.5), "height": 0.25}),
+            hi_mass_flux=True, internal_energy=11,
+        )
+    plain = pipe.cylindrical_flux_surface_integral(1, **geometry).compute()
+    assert plain.hi_mass_flux_g_s is None
+    handle = pipe.cylindrical_flux_surface_integral(
+        1, **geometry, hi_mass_flux=True, internal_energy=11,
+    )
+    with_hi = handle.compute()
+    assert with_hi.heights == (0.25, 0.5)
+    np.testing.assert_array_equal(with_hi.values, plain.values)
+    # Both cylinders have only an upper cap in the mesh, a half disk of radius 0.5.
+    expected = X_H * neutral_fraction * momz * np.pi / 8
+    np.testing.assert_allclose(with_hi.hi_mass_flux_g_s, [expected, expected], rtol=1e-13, atol=0.)
+    if temperature_bins is not None and temperature > temperature_bins[-1]:
+        np.testing.assert_array_equal(with_hi.values, 0.)
+
+    packed = rt.get_task_chunk_array(step=0, level=0, field=handle.field, block=0, dataset=ds)
+    assert packed.shape == (2, plain.values.size // 2 + 1)
+
+
 def test_cylindrical_flux_surface_integral_runtime_radius_array_matches_scalars() -> None:
     rt = Runtime()
     step = 20

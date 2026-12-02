@@ -2,7 +2,10 @@
 
 #include "flux_geometry_support.hpp"
 #include "kernel_buffer_support.hpp"
+#include "kernel_expression_support.hpp"
 #include "kernel_param_support.hpp"
+
+#include <unordered_map>
 
 namespace kangaroo {
 
@@ -358,12 +361,39 @@ void register_flux_kernels(KernelRegistry &registry) {
   }
   {
     using Params = CylindricalFluxParams;
+    struct HiMassFraction {
+      amrexpr::Parser parser;
+      amrexpr::ParserExecutor<3> evaluate;
+
+      explicit HiMassFraction(const std::string &expression) {
+        define_field_expression(parser, expression);
+        parser.registerVariables({"rho", "eint", "temp"});
+        evaluate = parser.compileHost<3>();
+      }
+    };
+    struct HiMassFractionCache {
+      hpx::mutex mutex;
+      std::unordered_map<std::string, std::shared_ptr<const HiMassFraction>> by_expression;
+
+      std::shared_ptr<const HiMassFraction> get(const std::string &expression) {
+        std::lock_guard<hpx::mutex> lock(mutex);
+        if (const auto it = by_expression.find(expression); it != by_expression.end()) {
+          return it->second;
+        }
+        auto compiled = std::make_shared<const HiMassFraction>(expression);
+        by_expression.emplace(expression, compiled);
+        return compiled;
+      }
+    };
+    const auto hi_cache = std::make_shared<HiMassFractionCache>();
 
     /**
      * @brief Accumulates fluxes through concentric cylindrical surfaces.
      * @par Chunk inputs Real block grids ordered as density, momentum x/y/z,
-     * total energy, passive scalar, and magnetic field x/y/z; an optional tenth
-     * input supplies temperature when temperature binning is enabled.
+     * total energy, passive scalar, and magnetic field x/y/z; optional inputs
+     * are temperature (binning or H I flux) and volumetric internal energy
+     * (H I flux only). One optional signed H I mass-flux scalar follows each
+     * surface's ordinary sign/temperature/section/component bins.
      * @par Typed parameters `radii`, `radius_indices`, `heights`,
      * `height_indices`, `num_radii`, `num_heights`, `temperature_bins`,
      * `gamma`, and `covered_boxes` select the cylinder sections, output slots,
@@ -377,7 +407,7 @@ void register_flux_kernels(KernelRegistry &registry) {
                    .n_inputs = 9,
                    .n_outputs = 1,
                    .needs_neighbors = false},
-        [](const LevelMeta &level, int32_t block,
+        [hi_cache](const LevelMeta &level, int32_t block,
            std::span<const ChunkBuffer> inputs, const NeighborViews &,
            std::span<ChunkBuffer> outputs,
            const KernelParamsIR &kernel_params) {
@@ -387,9 +417,13 @@ void register_flux_kernels(KernelRegistry &registry) {
           const bool use_temperature_bins = params.temperature_bins.size() >= 2;
           const std::size_t num_temperature_bins =
               use_temperature_bins ? params.temperature_bins.size() - 1 : 1;
+          const bool with_hi = !params.hi_mass_fraction_expression.empty();
           constexpr std::size_t num_geometric_sections = 2;
           // Keep the component order in sync with CYLINDRICAL_FLUX_COMPONENTS.
           constexpr std::size_t num_components = 11;
+          constexpr auto temperature_stride = num_geometric_sections * num_components;
+          const auto bulk_size = checked_multiply(num_temperature_bins, 2 * temperature_stride);
+          const auto surface_stride = bulk_size + (with_hi ? 1 : 0);
           constexpr std::size_t endcaps_section = 0;
           constexpr std::size_t walls_section = 1;
           if (outputs.empty()) {
@@ -397,16 +431,15 @@ void register_flux_kernels(KernelRegistry &registry) {
           }
           auto output_storage_bytes = outputs[0].mutable_byte_view();
           const auto expected_output_bytes = checked_multiply(
-              checked_multiply(std::max(params.num_radii, params.num_heights), num_temperature_bins),
-              2 * num_geometric_sections * num_components * sizeof(double));
+              checked_multiply(std::max(params.num_radii, params.num_heights), surface_stride),
+              sizeof(double));
           if (output_storage_bytes.size() != expected_output_bytes) {
-            throw std::runtime_error("cylindrical flux output must have 11 components per sign, section, and temperature bin");
+            throw std::runtime_error("cylindrical flux output size does not match its bins and H I option");
           }
           std::fill(output_storage_bytes.begin(), output_storage_bytes.end(),
                     std::uint8_t{0});
-          if (inputs.size() < 9 ||
-              (use_temperature_bins && inputs.size() < 10) ||
-              params.radii.empty() ||
+          const std::size_t required_inputs = with_hi ? 11 : (use_temperature_bins ? 10 : 9);
+          if (inputs.size() < required_inputs || params.radii.empty() ||
               params.radius_indices.size() != params.radii.size() ||
               params.heights.empty() ||
               params.height_indices.size() != params.heights.size() ||
@@ -536,6 +569,21 @@ void register_flux_kernels(KernelRegistry &registry) {
                 box_hi_axis(axis));
           };
 
+          // Use the same EOS expression as the H I projection and evaluate it
+          // only in cells that contribute to the surface integral.
+          std::shared_ptr<const HiMassFraction> hi_mass_fraction;
+          RealGridAccessor hi_temperature, hi_eint;
+          if (with_hi) {
+            hi_temperature = use_temperature_bins ? input_views[9] : make_real_grid_accessor(inputs[9]);
+            hi_eint = make_real_grid_accessor(inputs[10]);
+            hi_mass_fraction = hi_cache->get(params.hi_mass_fraction_expression);
+          }
+          const auto sign_stride = bulk_size / 2;
+          const auto add_flux = [&](std::size_t index, double value) {
+            auto *data = output_storage_bytes.data();
+            store_buffer_scalar(data, index, load_buffer_scalar<double>(data, index) + value);
+          };
+
           auto accumulate_flux = [&](std::size_t surface_idx, double radius,
                                      int i, int j,
                                      int k, double nx, double ny, double nz,
@@ -554,24 +602,40 @@ void register_flux_kernels(KernelRegistry &registry) {
               return;
             }
 
-            const double momx = static_cast<double>(input_views[1](i, j, k));
-            const double momy = static_cast<double>(input_views[2](i, j, k));
-            const double momz = static_cast<double>(input_views[3](i, j, k));
-            const double energy_density =
-                static_cast<double>(input_views[4](i, j, k));
-            const double scalar_density =
-                static_cast<double>(input_views[5](i, j, k));
-            const double bx = static_cast<double>(input_views[6](i, j, k));
-            const double by = static_cast<double>(input_views[7](i, j, k));
-            const double bz = static_cast<double>(input_views[8](i, j, k));
-            double temperature = 0.0;
-            if (use_temperature_bins) {
-              temperature = static_cast<double>(input_views[9](i, j, k));
+            const double momx = input_views[1](i, j, k);
+            const double momy = input_views[2](i, j, k);
+            const double momz = input_views[3](i, j, k);
+            if (!std::isfinite(momx) || !std::isfinite(momy) || !std::isfinite(momz)) {
+              return;
             }
-            if (!std::isfinite(momx) || !std::isfinite(momy) ||
-                !std::isfinite(momz) || !std::isfinite(energy_density) ||
-                !std::isfinite(scalar_density) || !std::isfinite(bx) ||
-                !std::isfinite(by) || !std::isfinite(bz) ||
+            const double vx = momx / rho;
+            const double vy = momy / rho;
+            const double vz = momz / rho;
+            const double vnormal = vx * nx + vy * ny + vz * nz;
+            if (!std::isfinite(vnormal)) return;
+            const double mass_flux = rho * vnormal * area;
+            const auto surface_base = surface_idx * surface_stride;
+            const double temperature = use_temperature_bins ? input_views[9](i, j, k) :
+                                       (with_hi ? hi_temperature(i, j, k) : 0.0);
+            // The net H I flux is independent of bulk temperature bins and of
+            // the validity of fields not used by the H I calculation.
+            if (with_hi && std::isfinite(temperature) && temperature > 0.0) {
+              const double eint = hi_eint(i, j, k);
+              if (std::isfinite(eint) && eint > 0.0) {
+                const double fraction = hi_mass_fraction->evaluate(rho, eint, temperature);
+                const double hi_flux = mass_flux * fraction;
+                if (fraction > 0.0 && fraction <= 1.0 && std::isfinite(hi_flux)) {
+                  add_flux(surface_base + bulk_size, hi_flux);
+                }
+              }
+            }
+            const double energy_density = input_views[4](i, j, k);
+            const double scalar_density = input_views[5](i, j, k);
+            const double bx = input_views[6](i, j, k);
+            const double by = input_views[7](i, j, k);
+            const double bz = input_views[8](i, j, k);
+            if (!std::isfinite(energy_density) || !std::isfinite(scalar_density) ||
+                !std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz) ||
                 (use_temperature_bins && !std::isfinite(temperature))) {
               return;
             }
@@ -595,23 +659,17 @@ void register_flux_kernels(KernelRegistry &registry) {
               return;
             }
 
-            const double vx = momx / rho;
-            const double vy = momy / rho;
-            const double vz = momz / rho;
-            const double vnormal = vx * nx + vy * ny + vz * nz;
-
             const double kinetic =
                 0.5 * (momx * momx + momy * momy + momz * momz) / rho;
             const double emag = 0.5 * (bx * bx + by * by + bz * bz);
             const double ehydro = energy_density - emag;
             const double pgas = gamma_minus_one * (ehydro - kinetic);
-            if (!std::isfinite(vnormal) || !std::isfinite(pgas)) {
+            if (!std::isfinite(pgas)) {
               return;
             }
 
             const double bdotv = vx * bx + vy * by + vz * bz;
             const double bnormal = nx * bx + ny * by + nz * bz;
-            const double mass_flux = rho * vnormal * area;
             const double kinetic_energy_flux = kinetic * vnormal * area;
             const double thermal_enthalpy_flux = (ehydro - kinetic + pgas) * vnormal * area;
             const double poynting_flux = (2.0 * emag * vnormal - bdotv * bnormal) * area;
@@ -648,23 +706,12 @@ void register_flux_kernels(KernelRegistry &registry) {
                 kinetic_energy_flux,
                 thermal_enthalpy_flux,
                 poynting_flux};
-            const std::size_t surface_base = surface_idx *
-                2 * num_temperature_bins * num_geometric_sections *
-                num_components;
-            for (std::size_t component = 0; component < fluxes.size();
-                 ++component) {
+            for (std::size_t component = 0; component < fluxes.size(); ++component) {
               const std::size_t sign_bin = fluxes[component] < 0.0 ? 0 : 1;
-              const auto output_index =
-                  surface_base +
-                  sign_bin * num_temperature_bins * num_geometric_sections *
-                      num_components +
-                  temperature_bin * num_geometric_sections * num_components +
-                  geometric_section * num_components + component;
-              store_buffer_scalar(
-                  output_storage_bytes.data(), output_index,
-                  load_buffer_scalar<double>(output_storage_bytes.data(),
-                                             output_index) +
-                      fluxes[component]);
+              const auto index = surface_base + sign_bin * sign_stride +
+                                 temperature_bin * temperature_stride +
+                                 geometric_section * num_components + component;
+              add_flux(index, fluxes[component]);
             }
           };
 

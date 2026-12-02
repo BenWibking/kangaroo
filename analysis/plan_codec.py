@@ -154,11 +154,16 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             list(value.radii), list(value.radius_indices), list(value.temperature_bins), value.num_radii, value.gamma
         )
     if isinstance(value, p.CylindricalFluxParams):
-        return KernelParams.KernelParams.CylindricalFluxParams, CylindricalFluxParams.CylindricalFluxParamsT(
+        params = CylindricalFluxParams.CylindricalFluxParamsT(
             list(value.radii), list(value.radius_indices), list(value.heights),
             list(value.height_indices), value.num_radii,
-            list(value.temperature_bins), value.num_heights, value.gamma
+            list(value.temperature_bins), value.num_heights, value.gamma,
         )
+        if value.hi_mass_fraction_expression:
+            if not hasattr(params, "hiMassFractionExpression"):
+                raise RuntimeError("rebuild and install Kangaroo to enable cylindrical H I mass flux")
+            params.hiMassFractionExpression = value.hi_mass_fraction_expression
+        return KernelParams.KernelParams.CylindricalFluxParams, params
     if isinstance(value, p.ToomreProfileParams):
         return KernelParams.KernelParams.ToomreProfileParams, ToomreProfileParams.ToomreProfileParamsT(
             list(value.radial_edges), list(value.z_bounds), list(value.center), list(value.z_edges)
