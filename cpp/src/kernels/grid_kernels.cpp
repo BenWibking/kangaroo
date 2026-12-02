@@ -1,10 +1,11 @@
 #include "default_kernel_families.hpp"
 
 #include "kernel_buffer_support.hpp"
+#include "kernel_expression_support.hpp"
 #include "kernel_param_support.hpp"
 #include "projection_kernel_support.hpp"
 
-#include "amrexpr.hpp"
+#include "kangaroo/runtime.hpp"
 
 #include <iostream>
 #include <mutex>
@@ -224,236 +225,123 @@ void register_grid_kernels(KernelRegistry &registry) {
           return hpx::make_ready_future();
         });
   }
-  {
-    using Params = UniformProjectionParams;
+  // Keep conservative geometry identical in the per-block and worker-local
+  // paths. Read and deposit are synchronous: nothing here may suspend on HPX.
+  const auto accumulate_projection = [](
+      const LevelMeta &level, int32_t block, const UniformProjectionParams &params,
+      const auto &read_value, const auto &deposit) {
+    const auto [out_nx, out_ny] = params.resolution;
+    const int axis = params.axis;
+    if (out_nx <= 0 || out_ny <= 0 || axis < 0 || axis > 2 || block < 0 ||
+        static_cast<std::size_t>(block) >= level.boxes.size()) {
+      return;
+    }
+    const auto &box = level.boxes[block];
+    const int32_t lo[] = {box.lo.x, box.lo.y, box.lo.z};
+    const int32_t hi[] = {box.hi.x, box.hi.y, box.hi.z};
+    const int shape[] = {hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1};
+    const auto [nx, ny, nz] = shape;
+    if (nx <= 0 || ny <= 0 || nz <= 0) return;
 
-    /**
-     * @brief Projects uncovered grid cells onto a uniform image plane.
-     * @par Chunk inputs `inputs[0]` is a real-valued cell-centered block grid.
-     * @par Typed parameters `axis`, `axis_bounds`, `rect`, `resolution`,
-     * and `covered_boxes` define the projection slab and AMR exclusion regions.
-     * @par Chunk outputs `outputs[0]` is an f64 image of line-integrated
-     * values.
-     */
-    registry.register_typed_kernel<Params>(
-        KernelDesc{.name = "uniform_projection_accumulate",
-                   .n_inputs = 1,
-                   .n_outputs = 1,
-                   .needs_neighbors = false},
-        [](const LevelMeta &level, int32_t block,
-           std::span<const ChunkBuffer> inputs, const NeighborViews &,
-           std::span<ChunkBuffer> outputs,
-           const KernelParamsIR &kernel_params) {
-          const auto &params = require_kernel_params<Params>(
-              kernel_params, "uniform_projection_accumulate");
+    const int u_axis = axis == 0 ? 1 : 0;
+    const int v_axis = axis == 2 ? 1 : 2;
+    const auto [umin, umax] = std::minmax(params.rect[0], params.rect[2]);
+    const auto [vmin, vmax] = std::minmax(params.rect[1], params.rect[3]);
+    const auto [amin, amax] = std::minmax(params.axis_bounds[0], params.axis_bounds[1]);
+    const double du = (umax - umin) / out_nx;
+    const double dv = (vmax - vmin) / out_ny;
+    if (!(du > 0 && dv > 0 && amax > amin)) return;
 
-          const auto out_nx = params.resolution[0];
-          const auto out_ny = params.resolution[1];
-          if (outputs.empty() || inputs.empty() || out_nx <= 0 || out_ny <= 0) {
-            return hpx::make_ready_future();
+    const auto index = [&](int i, int j, int k) {
+      return (static_cast<std::size_t>(i) * ny + j) * nz + k;
+    };
+    std::vector<std::uint8_t> covered;
+    if (params.coverage_index) {
+      params.coverage_index->visit_intersections(lo, hi, [&](const BlockBox &b) {
+        if (covered.empty()) covered.resize(static_cast<std::size_t>(nx) * ny * nz, 0);
+        for (int x = std::max(lo[0], b.lo.x); x <= std::min(hi[0], b.hi.x); ++x) {
+          for (int y = std::max(lo[1], b.lo.y); y <= std::min(hi[1], b.hi.y); ++y) {
+            const auto begin = index(x - lo[0], y - lo[1], std::max(lo[2], b.lo.z) - lo[2]);
+            const auto end = index(x - lo[0], y - lo[1], std::min(hi[2], b.hi.z) - lo[2]);
+            std::fill(covered.begin() + begin, covered.begin() + end + 1, 1);
           }
+        }
+      });
+    }
 
-          auto out_sum = outputs[0].mutable_byte_view();
-          std::fill(out_sum.begin(), out_sum.end(), std::uint8_t{0});
+    const auto edge = [&](int ax, int i) {
+      return level.geom.x0[ax] + (lo[ax] + i - level.geom.index_origin[ax]) * level.geom.dx[ax];
+    };
+    std::vector<double> los(shape[axis]);
+    for (int i = 0; i < shape[axis]; ++i) {
+      const double a = edge(axis, i);
+      los[i] = std::min(a + level.geom.dx[axis], amax) - std::max(a, amin);
+    }
+    // Cells along the same transverse index share their pixel overlap weights.
+    struct PixelWeights {
+      int first = 0;
+      std::vector<double> widths;
+    };
+    const auto transverse = [&](int ax, double min, double delta, int count) {
+      std::vector<PixelWeights> weights(shape[ax]);
+      for (int i = 0; i < shape[ax]; ++i) {
+        const double a = edge(ax, i);
+        const double b = a + level.geom.dx[ax];
+        const auto first = std::clamp(std::floor((a - min) / delta), 0.0, double(count));
+        const auto last = std::clamp(std::floor((b - min) / delta), -1.0, double(count - 1));
+        weights[i].first = static_cast<int>(first);
+        for (int p = weights[i].first; p <= static_cast<int>(last); ++p) {
+          const double pixel_lo = min + p * delta;
+          weights[i].widths.push_back(std::max(0.0, std::min(b, pixel_lo + delta) -
+                                                         std::max(a, pixel_lo)));
+        }
+      }
+      return weights;
+    };
+    const auto u = transverse(u_axis, umin, du, out_nx);
+    const auto v = transverse(v_axis, vmin, dv, out_ny);
 
-          if (block < 0 ||
-              static_cast<std::size_t>(block) >= level.boxes.size()) {
-            return hpx::make_ready_future();
-          }
-
-          const auto &box = level.boxes.at(static_cast<std::size_t>(block));
-          const int nx = box.hi.x - box.lo.x + 1;
-          const int ny = box.hi.y - box.lo.y + 1;
-          const int nz = box.hi.z - box.lo.z + 1;
-          if (nx <= 0 || ny <= 0 || nz <= 0) {
-            return hpx::make_ready_future();
-          }
-
-          const int axis = params.axis;
-          int u_axis = 0;
-          int v_axis = 1;
-          if (axis == 0) {
-            u_axis = 1;
-            v_axis = 2;
-          } else if (axis == 1) {
-            u_axis = 0;
-            v_axis = 2;
-          } else {
-            u_axis = 0;
-            v_axis = 1;
-          }
-
-          const double u0 = params.rect[0];
-          const double v0 = params.rect[1];
-          const double u1 = params.rect[2];
-          const double v1 = params.rect[3];
-          const double umin = std::min(u0, u1);
-          const double umax = std::max(u0, u1);
-          const double vmin = std::min(v0, v1);
-          const double vmax = std::max(v0, v1);
-          const double du =
-              (out_nx > 0) ? (umax - umin) / static_cast<double>(out_nx) : 0.0;
-          const double dv =
-              (out_ny > 0) ? (vmax - vmin) / static_cast<double>(out_ny) : 0.0;
-          if (du == 0.0 || dv == 0.0) {
-            return hpx::make_ready_future();
-          }
-
-          const double a0 = params.axis_bounds[0];
-          const double a1 = params.axis_bounds[1];
-          const double amin = std::min(a0, a1);
-          const double amax = std::max(a0, a1);
-          if (!(amax > amin)) {
-            return hpx::make_ready_future();
-          }
-
-          auto logical_index = [&](int i, int j, int k) -> std::size_t {
-            return (static_cast<std::size_t>(i) * static_cast<std::size_t>(ny) +
-                    static_cast<std::size_t>(j)) *
-                       static_cast<std::size_t>(nz) +
-                   static_cast<std::size_t>(k);
-          };
-
-          std::vector<std::uint8_t> covered_mask;
-          if (params.covered_boxes && !params.covered_boxes->empty()) {
-            const std::size_t block_cells = static_cast<std::size_t>(nx) *
-                                            static_cast<std::size_t>(ny) *
-                                            static_cast<std::size_t>(nz);
-            covered_mask.assign(block_cells, 0);
-            for (const auto &b : *params.covered_boxes) {
-              const int gx0 = std::max(box.lo.x, b.lo[0]);
-              const int gy0 = std::max(box.lo.y, b.lo[1]);
-              const int gz0 = std::max(box.lo.z, b.lo[2]);
-              const int gx1 = std::min(box.hi.x, b.hi[0]);
-              const int gy1 = std::min(box.hi.y, b.hi[1]);
-              const int gz1 = std::min(box.hi.z, b.hi[2]);
-              if (gx0 > gx1 || gy0 > gy1 || gz0 > gz1) {
-                continue;
-              }
-              for (int gx = gx0; gx <= gx1; ++gx) {
-                const int i = gx - box.lo.x;
-                for (int gy = gy0; gy <= gy1; ++gy) {
-                  const int j = gy - box.lo.y;
-                  for (int gz = gz0; gz <= gz1; ++gz) {
-                    const int k = gz - box.lo.z;
-                    covered_mask[logical_index(i, j, k)] = 1;
-                  }
-                }
-              }
+    for (int i = 0; i < nx; ++i) {
+      for (int j = 0; j < ny; ++j) {
+        for (int k = 0; k < nz; ++k) {
+          if (!covered.empty() && covered[index(i, j, k)]) continue;
+          const int cell[] = {i, j, k};
+          const double oa = los[cell[axis]];
+          const auto &up = u[cell[u_axis]];
+          const auto &vp = v[cell[v_axis]];
+          if (oa <= 0 || up.widths.empty() || vp.widths.empty()) continue;
+          const double value = read_value(i, j, k);
+          for (std::size_t jj = 0; jj < vp.widths.size(); ++jj) {
+            if (vp.widths[jj] <= 0) continue;
+            const auto row = (vp.first + jj) * out_nx;
+            for (std::size_t ii = 0; ii < up.widths.size(); ++ii) {
+              if (up.widths[ii] <= 0) continue;
+              const double volume = up.widths[ii] * vp.widths[jj] * oa;
+              deposit(row + up.first + ii, value * volume);
             }
           }
+        }
+      }
+    }
+  };
 
-          auto cell_edge = [&](int ax, int idx) -> double {
-            return level.geom.x0[ax] +
-                   (idx - level.geom.index_origin[ax]) * level.geom.dx[ax];
-          };
-
-          std::size_t candidate_cells = 0;
-          std::size_t covered_skips = 0;
-          std::size_t bounds_skips = 0;
-          std::size_t deposited_cells = 0;
-
-          visit_real_buffers_exact<1>(inputs.first(1), [&](auto input_buffer) {
-            const auto input = input_buffer.grid();
-            for (int i = 0; i < nx; ++i) {
-              const int gx = box.lo.x + i;
-              for (int j = 0; j < ny; ++j) {
-                const int gy = box.lo.y + j;
-                for (int k = 0; k < nz; ++k) {
-                  ++candidate_cells;
-                  const auto data_idx = logical_index(i, j, k);
-                  if (!covered_mask.empty() && covered_mask[data_idx] != 0) {
-                    ++covered_skips;
-                    continue;
-                  }
-                  const int gz = box.lo.z + k;
-
-                  const int a_global = axis == 0 ? gx : (axis == 1 ? gy : gz);
-                  const double a_cell_lo = cell_edge(axis, a_global);
-                  const double a_cell_hi = a_cell_lo + level.geom.dx[axis];
-                  const double oa =
-                      std::max(0.0, std::min(a_cell_hi, amax) -
-                                        std::max(a_cell_lo, amin));
-                  if (oa <= 0.0) {
-                    ++bounds_skips;
-                    continue;
-                  }
-
-                  const int u_global =
-                      u_axis == 0 ? gx : (u_axis == 1 ? gy : gz);
-                  const int v_global =
-                      v_axis == 0 ? gx : (v_axis == 1 ? gy : gz);
-                  const double u_cell_lo = cell_edge(u_axis, u_global);
-                  const double u_cell_hi = u_cell_lo + level.geom.dx[u_axis];
-                  const double v_cell_lo = cell_edge(v_axis, v_global);
-                  const double v_cell_hi = v_cell_lo + level.geom.dx[v_axis];
-
-                  int i0 =
-                      static_cast<int>(std::floor((u_cell_lo - umin) / du));
-                  int i1 =
-                      static_cast<int>(std::floor((u_cell_hi - umin) / du));
-                  int j0 =
-                      static_cast<int>(std::floor((v_cell_lo - vmin) / dv));
-                  int j1 =
-                      static_cast<int>(std::floor((v_cell_hi - vmin) / dv));
-                  if (i1 < 0 || j1 < 0 || i0 >= out_nx || j0 >= out_ny) {
-                    ++bounds_skips;
-                    continue;
-                  }
-                  i0 = std::max(i0, 0);
-                  j0 = std::max(j0, 0);
-                  i1 = std::min(i1, out_nx - 1);
-                  j1 = std::min(j1, out_ny - 1);
-
-                  const double value = static_cast<double>(input(i, j, k));
-
-                  for (int jj = j0; jj <= j1; ++jj) {
-                    const double pv0 = vmin + static_cast<double>(jj) * dv;
-                    const double pv1 = pv0 + dv;
-                    const double ov =
-                        std::max(0.0, std::min(v_cell_hi, pv1) -
-                                          std::max(v_cell_lo, pv0));
-                    if (ov <= 0.0) {
-                      continue;
-                    }
-                    for (int ii = i0; ii <= i1; ++ii) {
-                      const double pu0 = umin + static_cast<double>(ii) * du;
-                      const double pu1 = pu0 + du;
-                      const double ou =
-                          std::max(0.0, std::min(u_cell_hi, pu1) -
-                                            std::max(u_cell_lo, pu0));
-                      if (ou <= 0.0) {
-                        continue;
-                      }
-                      const double volume = ou * ov * oa;
-                      const std::size_t out_idx =
-                          static_cast<std::size_t>(jj) * out_nx + ii;
-                      store_buffer_scalar(
-                          out_sum.data(), out_idx,
-                          load_buffer_scalar<double>(out_sum.data(), out_idx) +
-                              value * volume);
-                      ++deposited_cells;
-                    }
-                  }
-                }
-              }
-            }
+  registry.register_typed_kernel<UniformProjectionParams>(
+      KernelDesc{.name = "uniform_projection_accumulate", .n_inputs = 1, .n_outputs = 1},
+      [accumulate_projection](const LevelMeta &level, int32_t block,
+                              std::span<const ChunkBuffer> inputs, const NeighborViews &,
+                              std::span<ChunkBuffer> outputs, const KernelParamsIR &params) {
+        if (inputs.empty() || outputs.empty()) return hpx::make_ready_future();
+        auto out = outputs[0].mutable_byte_view();
+        std::fill(out.begin(), out.end(), std::uint8_t{0});
+        visit_real_buffers_exact<1>(inputs.first(1), [&](auto input_buffer) {
+          accumulate_projection(level, block, std::get<UniformProjectionParams>(params),
+                                input_buffer.grid(), [&](std::size_t pixel, double value) {
+            store_buffer_scalar(out.data(), pixel,
+                                load_buffer_scalar<double>(out.data(), pixel) + value);
           });
-
-          double total_sum = 0.0;
-          for (std::size_t idx = 0; idx < static_cast<std::size_t>(out_nx) *
-                                              static_cast<std::size_t>(out_ny);
-               ++idx) {
-            total_sum += load_buffer_scalar<double>(out_sum.data(), idx);
-          }
-          log_projection_kernel_summary(
-              "uniform_projection_accumulate", -1, block,
-              covered_box_count(params.covered_boxes), candidate_cells,
-              covered_skips, bounds_skips, deposited_cells, total_sum);
-
-          return hpx::make_ready_future();
         });
-  }
+        return hpx::make_ready_future();
+      });
   {
     using Params = FieldExprParams;
 
@@ -483,7 +371,7 @@ void register_grid_kernels(KernelRegistry &registry) {
         }
 
         try {
-          parser.define(params.expression);
+          define_field_expression(parser, params.expression);
           parser.registerVariables(params.variables);
           switch (params.variables.size()) {
           case 1:
@@ -542,6 +430,75 @@ void register_grid_kernels(KernelRegistry &registry) {
       cache->entries.emplace(std::move(key), prepared);
       return prepared;
     };
+
+    const auto register_worker_projection = [&]<typename ProjectionParams>(
+        const char *accumulate_name, const char *finalize_name, auto accumulate) {
+      registry.register_typed_kernel<ProjectionParams>(
+        KernelDesc{.name = accumulate_name, .n_inputs = 1, .n_outputs = 0},
+        [prepare, accumulate](const LevelMeta &level, int32_t block,
+                              std::span<const ChunkBuffer> inputs,
+                              const NeighborViews &, std::span<ChunkBuffer> outputs,
+                              const KernelParamsIR &kernel_params) {
+          const auto &params = std::get<ProjectionParams>(kernel_params);
+          const auto run_id = current_execution_context_id();
+          const bool derived = !params.expression.empty();
+          const auto expected = derived ? params.variables.size() : 1;
+          if (!outputs.empty() || inputs.size() != expected || expected == 0 || expected > 8) {
+            throw std::runtime_error("invalid worker projection inputs or outputs");
+          }
+          std::array<RealGridAccessor, 8> grids;
+          for (std::size_t i = 0; i < inputs.size(); ++i) {
+            const auto &desc = inputs[i].desc();
+            const auto &box = level.boxes.at(block);
+            if (desc.rank != 3 || desc.extents[0] != static_cast<std::uint64_t>(box.hi.x - box.lo.x + 1) ||
+                desc.extents[1] != static_cast<std::uint64_t>(box.hi.y - box.lo.y + 1) ||
+                desc.extents[2] != static_cast<std::uint64_t>(box.hi.z - box.lo.z + 1)) {
+              throw std::runtime_error("worker projection input does not match its grid box");
+            }
+            grids[i] = make_real_grid_accessor(inputs[i]);
+          }
+          const auto expr = derived ? prepare(Params{params.expression, params.variables}) : nullptr;
+          // Get the slot only after prepare(), which can suspend on the parser
+          // cache. From here through the deposit loop we do not yield to HPX.
+          const auto image = worker_projection_image(run_id, params.accumulator_id);
+          if (expr) {
+            const auto accumulate_expr = [&]<int N>(const amrexpr::ParserExecutor<N> &fn) {
+              accumulate(level, block, params, [&](int i, int j, int k) {
+                double vars[N];
+                for (int n = 0; n < N; ++n) vars[n] = grids[n](i, j, k);
+                return fn(vars);
+              }, image);
+            };
+            std::visit([&](const auto &fn) {
+              if constexpr (!std::is_same_v<std::decay_t<decltype(fn)>, std::monostate>) {
+                accumulate_expr(fn);
+              }
+            }, expr->executor);
+          } else {
+            accumulate(level, block, params, grids[0], image);
+          }
+          return hpx::make_ready_future();
+        });
+
+      registry.register_typed_kernel<ProjectionParams>(
+        KernelDesc{.name = finalize_name, .n_inputs = 0, .n_outputs = 1},
+        [](const LevelMeta &, int32_t, std::span<const ChunkBuffer>, const NeighborViews &,
+           std::span<ChunkBuffer> outputs, const KernelParamsIR &kernel_params) {
+          const auto &params = std::get<ProjectionParams>(kernel_params);
+          if (outputs.size() != 1 || outputs[0].desc().scalar != ScalarType::kF64) {
+            throw std::runtime_error("worker projection finalizer requires an f64 image");
+          }
+          return collect_worker_projection(current_execution_context_id(), params.accumulator_id,
+                                           outputs[0].mutable_byte_view());
+        });
+    };
+    register_worker_projection.operator()<UniformProjectionParams>(
+        "uniform_projection_worker_accumulate", "uniform_projection_worker_finalize",
+        [accumulate_projection](const LevelMeta &level, int block, const UniformProjectionParams &params,
+                                const auto &read, std::span<double> image) {
+          accumulate_projection(level, block, params, read,
+                                [&](std::size_t pixel, double value) { image[pixel] += value; });
+        });
 
     /**
      * @brief Evaluates a scalar field expression independently in every grid

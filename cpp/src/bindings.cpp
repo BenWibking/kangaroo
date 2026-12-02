@@ -1072,6 +1072,8 @@ NB_MODULE(_core, m) {
            nb::arg("hpx_args") = nb::none())
       .def("alloc_field_id", &kangaroo::Runtime::alloc_field_id)
       .def("mark_field_persistent", &kangaroo::Runtime::mark_field_persistent)
+      .def("release_outputs", &kangaroo::Runtime::release_outputs,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("kernels", &kangaroo::Runtime::kernels, nb::rv_policy::reference_internal)
       .def("set_event_log_path", &kangaroo::Runtime::set_event_log_path)
       .def("set_perfetto_trace_path", &kangaroo::Runtime::set_perfetto_trace_path)

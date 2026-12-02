@@ -124,6 +124,9 @@ table UniformProjectionParams {
   axis_bounds:[double];
   rect:[double];
   resolution:[int];
+  accumulator_id:int = -1;
+  expression:string;
+  variables:[string];
 }
 table FieldExprParams { expression:string; variables:[string]; }
 table UniformSliceParams { axis:int = 2; coord:double; rect:[double]; resolution:[int]; }
@@ -202,6 +205,7 @@ table Stage {
 table Plan {
   stages:[Stage] (required);
   shared_covered_boxes:[CoveredBoxList];
+  release_after_last_use:[int];
 }
 
 root_type Plan;

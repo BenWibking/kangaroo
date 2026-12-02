@@ -140,6 +140,12 @@ class Runtime:
     def mark_field_persistent(self, fid: int, name: str) -> None:
         self._rt.mark_field_persistent(fid, name)
 
+    def release_outputs(self) -> None:
+        """Discard all retained plan chunks for this runtime, including persisted fields."""
+        if self._run_in_progress:
+            raise RuntimeError("cannot release outputs while a plan run is in progress")
+        self._rt.release_outputs()
+
     def run(self, plan: Plan, *, runmeta, dataset, progress_bar: bool = False) -> None:
         if self._run_in_progress:
             raise RuntimeError("runtime run is already in progress")

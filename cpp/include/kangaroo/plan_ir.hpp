@@ -2,6 +2,7 @@
 
 #include "kangaroo/kernel.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -150,10 +151,15 @@ struct StageIR {
 struct PlanIR {
   std::vector<CoveredBoxListIR> shared_covered_boxes;
   std::vector<StageIR> stages;
+  std::vector<int32_t> release_after_last_use;  // Sorted field IDs.
+
+  bool releases_field(int32_t field) const {
+    return std::binary_search(release_after_last_use.begin(), release_after_last_use.end(), field);
+  }
 
   template <typename Archive>
   void serialize(Archive& ar, unsigned) {
-    ar& shared_covered_boxes& stages;
+    ar& shared_covered_boxes& stages& release_after_last_use;
   }
 };
 
