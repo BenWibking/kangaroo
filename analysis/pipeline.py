@@ -1065,7 +1065,7 @@ class Pipeline:
 
     def uniform_projection(
         self,
-        field: int | FieldHandle,
+        field: int | FieldHandle | None = None,
         *,
         axis: str | int,
         axis_bounds: tuple[float, float],
@@ -1074,10 +1074,29 @@ class Pipeline:
         out: str | None = None,
         reduce_fan_in: int | None = None,
         amr_cell_average: bool = True,
+        worker_local: bool = False,
+        expression: str | None = None,
+        variables: dict[str, int | FieldHandle] | None = None,
     ) -> FieldHandle:
+        """Integrate a field, or fuse a cell expression into a worker-local projection.
+
+        Worker-local summation depends on task scheduling and requires the
+        streaming executor. Use source fields to stream without storing derived blocks.
+        """
+        if expression is not None or variables is not None:
+            if (not worker_local or field is not None or not expression or not expression.strip()
+                    or not variables or len(variables) > 8):
+                raise ValueError(
+                    "a fused projection requires worker_local=True, an expression, "
+                    "and 1–8 variables instead of a field"
+                )
+        elif field is None:
+            raise ValueError("a projection requires a field or expression")
+        if worker_local and reduce_fan_in is not None:
+            raise ValueError("reduce_fan_in does not apply to worker-local projections")
         out_name = out or self._unique_name("projection")
         fragment = UniformProjection(
-            field=self._as_field_id(field),
+            field=None if field is None else self._as_field_id(field),
             axis=axis,
             axis_bounds=axis_bounds,
             rect=rect,
@@ -1085,6 +1104,9 @@ class Pipeline:
             out_name=out_name,
             reduce_fan_in=reduce_fan_in,
             amr_cell_average=amr_cell_average,
+            worker_local=worker_local,
+            expression=expression or "",
+            variables=tuple((name, self._as_field_id(value)) for name, value in (variables or {}).items()),
         ).lower(self._ctx)
         self._append_fragment(fragment)
         out_field = self._sink_fields(fragment)[-1]

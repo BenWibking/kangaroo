@@ -116,8 +116,12 @@ struct UniformProjectionParams {
   std::array<double, 2> axis_bounds{0.0, 1.0};
   std::array<double, 4> rect{0.0, 0.0, 1.0, 1.0};
   std::array<int32_t, 2> resolution{1, 1};
-  std::shared_ptr<const CoveredBoxListIR> covered_boxes;
-  KANGAROO_SERIALIZE_FIELDS(axis & axis_bounds & rect & resolution)
+  std::shared_ptr<const BoxSpatialIndex> coverage_index;  // Built locally from the plan.
+  int32_t accumulator_id = -1;
+  std::string expression;
+  std::vector<std::string> variables;
+  KANGAROO_SERIALIZE_FIELDS(axis & axis_bounds & rect & resolution &
+                            accumulator_id & expression & variables)
 };
 
 struct FieldExprParams {

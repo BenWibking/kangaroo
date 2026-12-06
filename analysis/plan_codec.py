@@ -169,9 +169,14 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             list(value.rect), list(value.resolution)
         )
     if isinstance(value, p.UniformProjectionParams):
-        return KernelParams.KernelParams.UniformProjectionParams, UniformProjectionParams.UniformProjectionParamsT(
+        params = UniformProjectionParams.UniformProjectionParamsT(
             value.axis, list(value.axis_bounds), list(value.rect), list(value.resolution)
         )
+        if value.accumulator_id >= 0:
+            params.accumulatorId = value.accumulator_id
+            params.expression = value.expression
+            params.variables = list(value.variables)
+        return KernelParams.KernelParams.UniformProjectionParams, params
     if isinstance(value, p.FieldExprParams):
         return KernelParams.KernelParams.FieldExprParams, FieldExprParams.FieldExprParamsT(
             value.expression, list(value.variables)
@@ -227,6 +232,8 @@ def encode_plan(plan: model_plan.Plan) -> bytes:
     shared_box_indices: dict[model_params.CoveredBoxes, int] = {}
     shared_box_indices_by_id: dict[int, int] = {}
     stages: list[Stage.StageT] = []
+    temporary_fields: set[int] = set()
+    retained_fields: set[int] = set()
 
     for stage in topo:
         templates: list[TaskTemplate.TaskTemplateT] = []
@@ -246,6 +253,8 @@ def encode_plan(plan: model_plan.Plan) -> bytes:
                     shared_box_indices_by_id[box_id] = covered_ref
             params_type, params = _params(template.params)
             deps = template.deps
+            for ref in template.outputs:
+                (temporary_fields if ref.release_after_last_use else retained_fields).add(ref.field.field)
             templates.append(
                 TaskTemplate.TaskTemplateT(
                     name=template.name,
@@ -281,7 +290,12 @@ def encode_plan(plan: model_plan.Plan) -> bytes:
         )
         for boxes in shared_boxes
     ]
+    if temporary_fields & retained_fields:
+        raise ValueError("all outputs of a field must agree on release_after_last_use")
     builder = flatbuffers.Builder(1024)
-    root = Plan.PlanT(stages=stages, sharedCoveredBoxes=covered).Pack(builder)
+    plan_obj = Plan.PlanT(stages=stages, sharedCoveredBoxes=covered)
+    if temporary_fields:
+        plan_obj.releaseAfterLastUse = sorted(temporary_fields)
+    root = plan_obj.Pack(builder)
     builder.Finish(root, file_identifier=b"KPL2")
     return bytes(builder.Output())

@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -84,6 +85,13 @@ struct ChunkStore {
   ConsumerMapT consumer_counts;
 };
 
+// Only the worker owning a slot can deposit into it. The finalizer takes
+// the images after the whole accumulation stage has completed.
+struct ProjectionWorkerImages {
+  std::size_t pixels;
+  std::vector<std::vector<double>> workers;
+};
+
 struct ExecutionContext {
   int32_t run_id = 0;
   RunMeta meta;
@@ -94,6 +102,7 @@ struct ExecutionContext {
   std::shared_ptr<AdjacencyService> adjacency;
   std::shared_ptr<ChunkStore> chunk_store;
   std::shared_ptr<TaskProgress> progress;
+  std::unordered_map<int32_t, ProjectionWorkerImages> projection_images;
 };
 
 class ScopedExecutionContext {
@@ -117,6 +126,7 @@ class Runtime {
 
   int32_t alloc_field_id(const std::string& name);
   void mark_field_persistent(int32_t fid, const std::string& name);
+  void release_outputs();
 
   KernelRegistry& kernels();
 
@@ -228,6 +238,10 @@ std::shared_ptr<ExecutionContext> execution_context_shared(int32_t run_id);
 const ExecutionContext& execution_context(int32_t run_id);
 bool execution_context_may_produce_chunk(int32_t run_id, const ChunkRef& ref);
 void erase_execution_context(int32_t run_id);
+
+std::span<double> worker_projection_image(int32_t run_id, int32_t id);
+hpx::future<void> collect_worker_projection(int32_t run_id, int32_t id,
+                                            std::span<std::uint8_t> output);
 const RunMeta& current_runmeta();
 const DatasetHandle& current_dataset();
 // The run whose kernel is executing on this thread (ScopedExecutionContext),

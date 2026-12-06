@@ -377,7 +377,7 @@ class UniformSlice:
 class UniformProjection:
     def __init__(
         self,
-        field: int,
+        field: int | None,
         *,
         axis: str | int,
         axis_bounds: tuple[float, float],
@@ -386,6 +386,9 @@ class UniformProjection:
         out_name: str = "projection",
         reduce_fan_in: Optional[int] = None,
         amr_cell_average: bool = True,
+        worker_local: bool = False,
+        expression: str = "",
+        variables: tuple[tuple[str, int], ...] = (),
     ) -> None:
         self.field = field
         self.axis = axis
@@ -395,23 +398,15 @@ class UniformProjection:
         self.out_name = out_name
         self.reduce_fan_in = reduce_fan_in
         self.amr_cell_average = amr_cell_average
+        self.worker_local = worker_local
+        self.expression = expression
+        self.variables = variables
 
-    def _lower_amr_projection(self, ctx: LoweringContext):
-        ds = ctx.dataset
-        axis_idx = _axis_index(self.axis)
-        nx, ny = self.resolution
-        if nx <= 0 or ny <= 0:
-            raise ValueError("resolution must be positive")
-
-        levels = ctx.runmeta.steps[ds.step].levels
+    def _regions(self, ctx: LoweringContext, axis_idx: int):
+        levels = ctx.runmeta.steps[ctx.dataset.step].levels
         axis_range_by_level = axis_ranges_by_level(
             levels, axis=axis_idx, bounds=self.axis_bounds
         )
-
-        sum_fields: list[ReducedField] = []
-        reductions = GraphReductionBuilder(ctx)
-        out_shape = (ny, nx)
-
         for level_idx in range(len(levels) - 1, -1, -1):
             level_meta = levels[level_idx]
             axis_range = axis_range_by_level[level_idx]
@@ -432,8 +427,18 @@ class UniformProjection:
                 axis=axis_idx,
                 axis_ranges=axis_range_by_level,
             )
-            covered_payload = _covered_boxes_payload(covered_boxes)
+            yield level_idx, blocks, _covered_boxes_payload(covered_boxes)
 
+    def _lower_amr_projection(self, ctx: LoweringContext):
+        ds = ctx.dataset
+        axis_idx = _axis_index(self.axis)
+        nx, ny = self.resolution
+        sum_fields: list[ReducedField] = []
+        reductions = GraphReductionBuilder(ctx, release_intermediates=True)
+        out_shape = (ny, nx)
+        assert self.field is not None
+
+        for level_idx, blocks, covered_payload in self._regions(ctx, axis_idx):
             sum_field = ctx.temp_field(f"{self.out_name}_sum_l{level_idx}")
 
             stage = ctx.stage("uniform_projection")
@@ -444,7 +449,10 @@ class UniformProjection:
                     kernel="uniform_projection_accumulate",
                     domain=dom,
                     inputs=[FieldRef(self.field)],
-                    outputs=[_fixed_f64_shape(sum_field, out_shape)],
+                    outputs=[OutputRef(
+                        sum_field, BufferSpec(DType.F64, FixedShape(out_shape), InitPolicy.ZERO),
+                        release_after_last_use=True,
+                    )],
                     deps=DependencyRule(),
                     params=UniformProjectionParams(
                         axis=axis_idx,
@@ -515,9 +523,57 @@ class UniformProjection:
         reductions.add_stage(finalize, outputs=[out_field])
         return ctx.fragment(reductions.stages)
 
+    def _lower_worker_projection(self, ctx: LoweringContext):
+        ds = ctx.dataset
+        nx, ny = self.resolution
+        axis_idx = _axis_index(self.axis)
+        out = ctx.output_field(self.out_name)
+        accum = ctx.stage("uniform_projection_worker_accumulate")
+        if self.variables:
+            inputs = [FieldRef(fid) for _, fid in self.variables]
+        else:
+            assert self.field is not None
+            inputs = [FieldRef(self.field)]
+        params = dict(
+            axis=axis_idx, axis_bounds=tuple(self.axis_bounds), rect=tuple(self.rect),
+            resolution=self.resolution, accumulator_id=out.field,
+        )
+        for level, blocks, covered in self._regions(ctx, axis_idx):
+            level_params = UniformProjectionParams(
+                **params, covered_boxes=covered, expression=self.expression,
+                variables=tuple(name for name, _ in self.variables),
+            )
+            # Chunk tasks copy their template into continuations. Bound the
+            # block list in each copy without partitioning the image or LOS.
+            batch_size = 256
+            for start in range(0, len(blocks), batch_size):
+                accum.map_blocks(
+                    name=f"uniform_projection_workers_l{level}_b{start}",
+                    kernel="uniform_projection_worker_accumulate",
+                    domain=ctx.domain(step=ds.step, level=level,
+                                      blocks=blocks[start:start + batch_size]),
+                    inputs=inputs,
+                    outputs=[],
+                    params=level_params,
+                )
+        finalize = ctx.stage("uniform_projection_worker_finalize", after=[accum])
+        finalize.map_blocks(
+            name="uniform_projection_worker_finalize",
+            kernel="uniform_projection_worker_finalize",
+            domain=ctx.domain(step=ds.step, level=ds.level, blocks=[0]),
+            inputs=[],
+            outputs=[_fixed_f64_shape(out, (ny, nx))],
+            params=UniformProjectionParams(**params),
+        )
+        return ctx.fragment([accum, finalize])
+
     def lower(self, ctx: LoweringContext):
         if not self.amr_cell_average:
             raise ValueError("UniformProjection requires amr_cell_average semantics")
+        if any(n <= 0 for n in self.resolution):
+            raise ValueError("resolution must be positive")
+        if self.worker_local:
+            return self._lower_worker_projection(ctx)
         return self._lower_amr_projection(ctx)
 
 

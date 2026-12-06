@@ -27,6 +27,7 @@ class Domain:
 class OutputRef:
     field: FieldRef
     buffer: BufferSpec
+    release_after_last_use: bool = False  # Internal field, not a retained result.
 
 
 @dataclass(frozen=True)

@@ -573,8 +573,15 @@ class Array(LazyValue):
         zoom: float = 1.0,
         rect: tuple[float, float, float, float] | None = None,
         amr_cell_average: bool = True,
+        worker_local: bool = False,
     ) -> "Array":
-        """Lazily project this AMR value through a physical axis interval."""
+        """Lazily project this AMR value through a physical axis interval.
+
+        The default tree reduction releases its partial images after their
+        last use. ``worker_local=True`` instead uses one image per worker,
+        requires the streaming executor, and may change the floating-point
+        sum order between runs.
+        """
 
         self._require_unbounded_amr("project")
         geometry = self.dataset.geometry.plane(
@@ -588,7 +595,8 @@ class Array(LazyValue):
             resolution=geometry.resolution,
             out=f"{self.name or 'field'}_projection",
             amr_cell_average=amr_cell_average,
-            reduce_fan_in=config.get("reduction.fan_in"),
+            worker_local=worker_local,
+            reduce_fan_in=None if worker_local else config.get("reduction.fan_in"),
         )
         return Array._from_handle(
             self.dataset,

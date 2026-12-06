@@ -2,6 +2,7 @@
 
 #include "kangaroo/data_service_local.hpp"
 #include "kangaroo/runtime.hpp"
+#include "worker_projection_support.hpp"
 
 #include <algorithm>
 #include <array>
@@ -511,7 +512,7 @@ hpx::future<void> run_block_task_impl(const TaskTemplateIR& tmpl,
         std::runtime_error("only chunk plane is implemented"));
   }
 
-  if (tmpl.outputs.empty()) {
+  if (tmpl.outputs.empty() && !is_worker_projection_accumulate(tmpl.kernel)) {
     return hpx::make_exceptional_future<void>(
         std::runtime_error("templates must specify outputs"));
   }
@@ -1585,9 +1586,58 @@ void validate_plan_output_bounds(const PlanIR& plan, const KernelRegistry& kerne
 
 void validate_plan_kernel_contracts(const PlanIR& plan,
                                     const KernelRegistry& kernels) {
-  for (const auto& stage : plan.stages) {
+  struct ProjectionStages {
+    int32_t accumulate = -1;
+    int32_t finalize = -1;
+    std::size_t pixels = 0;
+  };
+  std::unordered_map<int32_t, ProjectionStages> projections;
+  for (std::size_t i = 0; i < plan.stages.size(); ++i) {
+    const auto& stage = plan.stages[i];
     for (const auto& tmpl : stage.templates) {
       kernels.validate_params_by_name(tmpl.kernel, tmpl.params);
+      for (const auto& ref : tmpl.inputs) {
+        if (!plan.releases_field(ref.field)) continue;
+        // Temporary buffers need explicit consumers and a distinct chunk ID
+        // for each reduction round; they are evicted as soon as the count is zero.
+        if (tmpl.deps.kind == "FaceNeighbors" ||
+            std::any_of(tmpl.outputs.begin(), tmpl.outputs.end(), [&](const auto& out) {
+              return out.field.field == ref.field && out.field.version == ref.version;
+            })) {
+          throw std::runtime_error("releasable plan fields cannot be halo inputs or updated in place");
+        }
+      }
+      const bool accum = is_worker_projection_accumulate(tmpl.kernel);
+      const bool final = is_worker_projection_finalize(tmpl.kernel);
+      if (!accum && !final) continue;
+      const auto id = worker_projection_accumulator_id(tmpl.params);
+      const auto pixels = worker_projection_pixels(tmpl.params);
+      auto [it, inserted] = projections.try_emplace(id);
+      auto& stages = it->second;
+      if (inserted) {
+        stages.pixels = pixels;
+      } else if (stages.pixels != pixels) {
+        throw std::runtime_error("inconsistent worker projection accumulator");
+      }
+      auto& owner = accum ? stages.accumulate : stages.finalize;
+      if (tmpl.plane != ExecPlane::Chunk || id < 0 ||
+          (accum && (tmpl.inputs.empty() || !tmpl.outputs.empty())) ||
+          (final && (!tmpl.inputs.empty() || tmpl.outputs.size() != 1 ||
+                     !tmpl.domain.blocks || tmpl.domain.blocks->size() != 1)) ||
+          (owner >= 0 && (!accum || owner != static_cast<int32_t>(i)))) {
+        throw std::runtime_error("invalid worker projection stage or task template");
+      }
+      owner = static_cast<int32_t>(i);
+    }
+  }
+  for (const auto& [id, stages] : projections) {
+    if (stages.finalize < 0) {
+      throw std::runtime_error("worker projection has no finalizer");
+    }
+    const auto& deps = plan.stages[stages.finalize].after;
+    if (stages.accumulate >= 0 &&
+        std::find(deps.begin(), deps.end(), stages.accumulate) == deps.end()) {
+      throw std::runtime_error("worker projection finalizer must follow accumulation");
     }
   }
   validate_plan_output_bounds(plan, kernels);
@@ -1721,6 +1771,15 @@ Executor::Executor(int32_t plan_id, const RunMeta& meta, DataService& data, Adja
       progress_(std::move(progress)) {}
 
 hpx::future<void> Executor::run(const PlanIR& plan) {
+  if (options_.mode != "streaming") {
+    for (const auto& stage : plan.stages) {
+      for (const auto& tmpl : stage.templates) {
+        if (is_worker_projection_accumulate(tmpl.kernel)) {
+          throw std::runtime_error("worker-local projection requires KANGAROO_EXECUTOR_MODE=streaming");
+        }
+      }
+    }
+  }
   current_plan_ = &plan;
   const int32_t nstages = static_cast<int32_t>(plan.stages.size());
   std::vector<int32_t> indeg(nstages, 0);
@@ -1773,8 +1832,15 @@ hpx::future<void> Executor::run(const PlanIR& plan) {
             StreamingPlanEstimates{build_known_output_estimates(plan, meta_, data_)});
       });
       trace_streaming_setup("executor_streaming_register_input_consumers", [&] {
-        register_streaming_input_consumers(plan, *estimates).get();
+        register_input_consumers(plan, estimates.get()).get();
       });
+    } catch (...) {
+      current_plan_ = nullptr;
+      throw;
+    }
+  } else if (options_.mode == "eager" && !plan.release_after_last_use.empty()) {
+    try {
+      register_input_consumers(plan, nullptr).get();
     } catch (...) {
       current_plan_ = nullptr;
       throw;
@@ -1836,48 +1902,70 @@ hpx::future<void> Executor::run_stage_eager(int32_t stage_idx, const StageIR& st
     throw std::runtime_error("executor run_stage requires active plan");
   }
   std::vector<hpx::future<void>> futures;
-  auto add_task = [&](hpx::future<void> task) {
-    // Eager dispatch already receives each completion on the coordinator.
-    if (progress_) {
-      task = task.then([progress = progress_](auto&& done) {
-        progress->completed.fetch_add(1, std::memory_order_relaxed);
+  auto* local_data = dynamic_cast<DataServiceLocal*>(&data_);
+  auto add_task = [&](hpx::future<void> task, std::vector<ChunkRef> releases = {}) {
+    if (progress_ || !releases.empty()) {
+      task = task.then([progress = progress_, local_data,
+                        releases = std::move(releases)](auto&& done) {
+        if (progress) progress->completed.fetch_add(1, std::memory_order_relaxed);
         done.get();
+        return releases.empty() ? hpx::make_ready_future()
+                                : local_data->release_consumed_inputs(releases);
       });
     }
     futures.push_back(std::move(task));
   };
-  for (std::size_t tmpl_idx = 0; tmpl_idx < stage.templates.size(); ++tmpl_idx) {
-    const auto& tmpl = stage.templates[tmpl_idx];
-    if (stage.plane == ExecPlane::Chunk) {
-      if (tmpl.plane != ExecPlane::Chunk) {
-        return hpx::make_exceptional_future<void>(
-            std::runtime_error("chunk stage requires chunk templates"));
-      }
-      const auto& level = meta_.steps.at(tmpl.domain.step).levels.at(tmpl.domain.level);
-      int32_t nblocks = static_cast<int32_t>(level.boxes.size());
+  const auto needs_releases = [this](const TaskTemplateIR& tmpl) {
+    return std::any_of(tmpl.inputs.begin(), tmpl.inputs.end(), [this](const auto& ref) {
+      return current_plan_->releases_field(ref.field);
+    });
+  };
+  if (local_data && !current_plan_->release_after_last_use.empty() &&
+      std::any_of(stage.templates.begin(), stage.templates.end(), needs_releases)) {
+    for (auto& task : expand_stage_tasks(stage_idx, stage, nullptr)) {
+      const auto& tmpl = stage.templates.at(task.tmpl_idx);
+      std::erase_if(task.input_refs, [this](const ChunkRef& ref) {
+        return !current_plan_->releases_field(ref.field);
+      });
+      auto future = task.kind == TaskKind::Chunk
+          ? run_block_task(tmpl, stage_idx, task.tmpl_idx, task.block_or_group)
+          : run_graph_task(tmpl, stage_idx, task.tmpl_idx, task.block_or_group);
+      add_task(std::move(future), std::move(task.input_refs));
+    }
+  } else {
+    for (std::size_t tmpl_idx = 0; tmpl_idx < stage.templates.size(); ++tmpl_idx) {
+      const auto& tmpl = stage.templates[tmpl_idx];
+      if (stage.plane == ExecPlane::Chunk) {
+        if (tmpl.plane != ExecPlane::Chunk) {
+          return hpx::make_exceptional_future<void>(
+              std::runtime_error("chunk stage requires chunk templates"));
+        }
+        const auto& level = meta_.steps.at(tmpl.domain.step).levels.at(tmpl.domain.level);
+        int32_t nblocks = static_cast<int32_t>(level.boxes.size());
 
-      if (tmpl.domain.blocks.has_value()) {
-        for (int32_t block : tmpl.domain.blocks.value()) {
-          add_task(run_block_task(tmpl, stage_idx, static_cast<int32_t>(tmpl_idx), block));
+        if (tmpl.domain.blocks.has_value()) {
+          for (int32_t block : tmpl.domain.blocks.value()) {
+            add_task(run_block_task(tmpl, stage_idx, static_cast<int32_t>(tmpl_idx), block));
+          }
+        } else {
+          for (int32_t block = 0; block < nblocks; ++block) {
+            add_task(run_block_task(tmpl, stage_idx, static_cast<int32_t>(tmpl_idx), block));
+          }
+        }
+      } else if (stage.plane == ExecPlane::Graph) {
+        if (tmpl.plane != ExecPlane::Graph) {
+          return hpx::make_exceptional_future<void>(
+              std::runtime_error("graph stage requires graph templates"));
+        }
+        const auto& params = prepared_graph_reduce(tmpl);
+        const int32_t n_groups = graph_reduce_group_count(params);
+        for (int32_t group_idx = 0; group_idx < n_groups; ++group_idx) {
+          add_task(run_graph_task(tmpl, stage_idx, static_cast<int32_t>(tmpl_idx), group_idx));
         }
       } else {
-        for (int32_t block = 0; block < nblocks; ++block) {
-          add_task(run_block_task(tmpl, stage_idx, static_cast<int32_t>(tmpl_idx), block));
-        }
-      }
-    } else if (stage.plane == ExecPlane::Graph) {
-      if (tmpl.plane != ExecPlane::Graph) {
         return hpx::make_exceptional_future<void>(
-            std::runtime_error("graph stage requires graph templates"));
+            std::runtime_error("unsupported execution plane"));
       }
-      const auto& params = prepared_graph_reduce(tmpl);
-      const int32_t n_groups = graph_reduce_group_count(params);
-      for (int32_t group_idx = 0; group_idx < n_groups; ++group_idx) {
-        add_task(run_graph_task(tmpl, stage_idx, static_cast<int32_t>(tmpl_idx), group_idx));
-      }
-    } else {
-      return hpx::make_exceptional_future<void>(
-          std::runtime_error("unsupported execution plane"));
     }
   }
 
@@ -1934,8 +2022,7 @@ std::vector<std::vector<TaskInstance>> partition_tasks_by_locality(
 }
 
 std::vector<TaskInstance> Executor::expand_stage_tasks(
-    int32_t stage_idx, const StageIR& stage, const StreamingPlanEstimates& estimates) const {
-  const auto& known_outputs = estimates.known_outputs;
+    int32_t stage_idx, const StageIR& stage, const StreamingPlanEstimates* estimates) const {
   std::vector<TaskInstance> tasks;
   for (std::size_t tmpl_idx_size = 0; tmpl_idx_size < stage.templates.size(); ++tmpl_idx_size) {
     const int32_t tmpl_idx = static_cast<int32_t>(tmpl_idx_size);
@@ -1968,8 +2055,14 @@ std::vector<TaskInstance> Executor::expand_stage_tasks(
           const auto loc = resolve_input_location(tmpl, input, block);
           ChunkRef ref{loc.step, loc.level, input.field, input.version, loc.block};
           task.input_refs.push_back(ref);
-          task.estimated_input_bytes +=
-              estimate_task_input_ref_bytes(known_outputs, data_, ref);
+          if (estimates) {
+            task.estimated_input_bytes +=
+                estimate_task_input_ref_bytes(estimates->known_outputs, data_, ref);
+          }
+        }
+        if (!estimates) {
+          tasks.push_back(std::move(task));
+          continue;
         }
         task.output_refs.reserve(tmpl.outputs.size());
         for (const auto& out : tmpl.outputs) {
@@ -1978,7 +2071,7 @@ std::vector<TaskInstance> Executor::expand_stage_tasks(
                        out.field.field, out.field.version, block});
         }
         const auto output_bytes = template_output_storage_bytes(
-            tmpl, data_, meta_, block, task.input_refs, known_outputs);
+            tmpl, data_, meta_, block, task.input_refs, estimates->known_outputs);
         if (!output_bytes.has_value() && options_.max_output_storage_bytes_per_locality > 0) {
           throw std::runtime_error(
               "unable to derive output storage bound while output memory capping is enabled");
@@ -2027,9 +2120,15 @@ std::vector<TaskInstance> Executor::expand_stage_tasks(
             }
             ChunkRef ref{step, level, input.field, input.version, block_id};
             task.input_refs.push_back(ref);
-            task.estimated_input_bytes +=
-                estimate_task_input_ref_bytes(known_outputs, data_, ref);
+            if (estimates) {
+              task.estimated_input_bytes +=
+                  estimate_task_input_ref_bytes(estimates->known_outputs, data_, ref);
+            }
           }
+        }
+        if (!estimates) {
+          tasks.push_back(std::move(task));
+          continue;
         }
         task.output_refs.reserve(tmpl.outputs.size());
         for (const auto& out : tmpl.outputs) {
@@ -2038,7 +2137,7 @@ std::vector<TaskInstance> Executor::expand_stage_tasks(
                        out.field.field, out.field.version, out_block});
         }
         const auto output_bytes = template_output_storage_bytes(
-            tmpl, data_, meta_, out_block, task.input_refs, known_outputs);
+            tmpl, data_, meta_, out_block, task.input_refs, estimates->known_outputs);
         if (!output_bytes.has_value() && options_.max_output_storage_bytes_per_locality > 0) {
           throw std::runtime_error(
               "unable to derive output storage bound while output memory capping is enabled");
@@ -2057,8 +2156,8 @@ std::vector<TaskInstance> Executor::expand_stage_tasks(
   return tasks;
 }
 
-hpx::future<void> Executor::register_streaming_input_consumers(
-    const PlanIR& plan, const StreamingPlanEstimates& estimates) const {
+hpx::future<void> Executor::register_input_consumers(
+    const PlanIR& plan, const StreamingPlanEstimates* estimates) const {
   auto* local_data = dynamic_cast<DataServiceLocal*>(&data_);
   if (local_data == nullptr) {
     return hpx::make_ready_future();
@@ -2071,7 +2170,7 @@ hpx::future<void> Executor::register_streaming_input_consumers(
           expand_stage_tasks(static_cast<int32_t>(stage_idx), plan.stages[stage_idx], estimates);
       for (const auto& task : tasks) {
         for (const auto& ref : task.input_refs) {
-          counts[ref] += 1;
+          if (estimates || plan.releases_field(ref.field)) counts[ref] += 1;
         }
       }
     }
@@ -2094,7 +2193,7 @@ hpx::future<void> Executor::run_stage_streaming(int32_t stage_idx, const StageIR
     throw std::runtime_error("executor run_stage_streaming requires active plan");
   }
   auto tasks = trace_streaming_setup("executor_streaming_expand_stage", [&] {
-    return expand_stage_tasks(stage_idx, stage, estimates);
+    return expand_stage_tasks(stage_idx, stage, &estimates);
   }, stage_idx);
   if (tasks.empty()) {
     return hpx::make_ready_future();

@@ -88,6 +88,9 @@ class UniformProjectionParams:
     rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
     resolution: tuple[int, int] = (1, 1)
     covered_boxes: CoveredBoxes = ()
+    accumulator_id: int = -1
+    expression: str = ""
+    variables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
