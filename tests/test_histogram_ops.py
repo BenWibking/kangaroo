@@ -283,6 +283,9 @@ def test_histogram1d_amr_covered_boxes_masking() -> None:
     pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=ds0)
     scalar_h = pipe.field(scalar)
     hist = pipe.histogram1d(scalar_h, hist_range=(0.0, 1.0), bins=1, out="hist_amr")
+    shell = pipe.histogram1d(
+        scalar_h, hist_range=(0.0, 1.0), bins=1, radial_range=(0.0, 1.0), out="shell"
+    )
     pipe.run()
 
     raw = rt.get_task_chunk_array(
@@ -295,6 +298,12 @@ def test_histogram1d_amr_covered_boxes_masking() -> None:
         block=0,
     )
     assert np.allclose(raw, np.array([288.0]))
+    # Only fine cells in the first octant contribute. The coarse center at
+    # (0.5, 0.5, 0.5) is inside the shell but covered by the fine block.
+    shell_counts = rt.get_task_chunk_array(
+        step=step, level=0, field=shell.counts.field, dataset=ds0, block=0
+    )
+    np.testing.assert_array_equal(shell_counts, [4])
 
 
 def test_log_temperature_density_histogram_weights_uncovered_amr_cells(monkeypatch) -> None:
@@ -317,7 +326,13 @@ def test_log_temperature_density_histogram_weights_uncovered_amr_cells(monkeypat
     ):
         for field, values in enumerate((density, temperature), start=1):
             _set_block_double(ds, step=0, level=level, field=field, block=0, values=values)
+        # The tracer is below the first density bin on both levels. It must
+        # affect the weight, never the (total density, temperature) bin.
+        tracer = np.full(density.shape, 0.25 if level == 0 else 0.125, dtype=np.float32)
+        _set_block_double(ds, step=0, level=level, field=3, block=0, values=tracer)
     pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=ds)
+    ejecta = pipe.histogram2d(1, 2, x_range=(1., 100.), y_range=(10., 1000.),
+                              bins=(2, 2), weights=3, weight_mode="density_times_volume", log_bins=True)
     hist = pipe.histogram2d(1, 2, x_range=(1., 100.), y_range=(10., 1000.),
                             bins=(2, 2), weight_mode="cell_mass", log_bins=True)
     pipe.run()
@@ -333,6 +348,11 @@ def test_log_temperature_density_histogram_weights_uncovered_amr_cells(monkeypat
     actual = rt.get_task_chunk_array(step=0, level=0, field=hist.counts.field, block=0, dataset=ds)
     np.testing.assert_allclose(actual, expected)
     assert actual.sum() == 895.0
+    tracer_mass = np.r_[np.full(3, 0.25 * 8.0), np.full(8, 0.125)]
+    expected, _, _ = np.histogram2d(density[valid], temperature[valid], bins=hist.edges,
+                                     weights=tracer_mass[valid])
+    actual = rt.get_task_chunk_array(step=0, level=0, field=ejecta.counts.field, block=0, dataset=ds)
+    np.testing.assert_allclose(actual, expected)
 
 
 def test_histogram_cdf_helpers() -> None:

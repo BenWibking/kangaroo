@@ -389,6 +389,8 @@ def test_bounded_followup_uses_selected_level(operation: str) -> None:
     else:
         result = bounded.histogram(bins=4, range=(0.0, 64.0)).compute()
         assert result.counts.sum() == 16.0
+    with pytest.raises(ValueError, match="AMR"):
+        bounded.histogram(bins=4, range=(0, 32), radial_range=(1, 3))
 
 
 @pytest.mark.parametrize(
@@ -544,6 +546,32 @@ def test_histogram_of_bounded_array_uses_bounded_domain(operation: str) -> None:
     result = bounded.histogram(bins=4, range=(0.0, 32.0)).compute()
 
     assert result.counts.sum() == 16.0
+
+
+def test_histograms_select_open_radial_shell_across_blocks() -> None:
+    image = _memory_amr_array()
+    # Cell centers relative to (0.5, 0.5, 0.5) have integer coordinates.
+    # Both blocks contribute, but centers at r == 1 and r == 3 must not.
+    selection = dict(radial_range=(1.0, 3.0), center=(0.5, 0.5, 0.5))
+    hist = image.histogram(bins=4, range=(0, 16), **selection)
+    phase = image.histogram2d(
+        image, bins=(4, 4), range=((0, 16), (0, 16)), weights=image, **selection
+    )
+    counts, weighted = kr.compute(hist, phase)
+
+    radius = np.sqrt(np.sum(np.indices((4, 2, 2)) ** 2, axis=0))
+    samples = np.arange(16).reshape(4, 2, 2)[(1 < radius) & (radius < 3)]
+    expected, edges = np.histogram(samples, bins=4, range=(0, 16))
+    np.testing.assert_array_equal(counts.counts, expected)
+    np.testing.assert_array_equal(counts.edges, edges)
+    expected2d, _, _ = np.histogram2d(samples, samples, bins=(edges, edges), weights=samples)
+    np.testing.assert_array_equal(weighted.counts, expected2d)
+
+
+@pytest.mark.parametrize("bounds", [(-1, 1), (2, 1), (1, 1), (0, np.inf), (np.nan, 2)])
+def test_histogram_rejects_invalid_radial_range(bounds: tuple[float, float]) -> None:
+    with pytest.raises(ValueError, match="radial_range"):
+        _memory_amr_array().histogram(bins=1, range=(0, 1), radial_range=bounds)
 
 
 @pytest.mark.parametrize("symbol", ["eq", "ne"])

@@ -1,12 +1,23 @@
 #include "default_kernel_families.hpp"
 
-#include "kernel_buffer_support.hpp"
+#include "amr_sampling_support.hpp"
 #include "kernel_param_support.hpp"
 #include "kangaroo/box_spatial_index.hpp"
 
 #include <optional>
 
 namespace kangaroo {
+namespace {
+
+bool in_shell(const RadialShell &shell, const LevelGeom &geom, int i, int j,
+              int k) {
+  const double r = std::hypot(cell_center(geom, 0, i) - shell.center[0],
+                              cell_center(geom, 1, j) - shell.center[1],
+                              cell_center(geom, 2, k) - shell.center[2]);
+  return shell.r_min < r && r < shell.r_max;
+}
+
+} // namespace
 
 void register_histogram_kernels(KernelRegistry &registry) {
   {
@@ -48,6 +59,8 @@ void register_histogram_kernels(KernelRegistry &registry) {
             out(bin) = 0.0;
 
           if (inputs[0].desc().rank != 3) {
+            if (params.shell)
+              throw std::invalid_argument("radial_range requires a 3D AMR field");
             const auto count =
                 static_cast<std::size_t>(inputs[0].desc().element_count());
             const auto values = make_real_buffer_accessor(inputs[0]);
@@ -113,7 +126,8 @@ void register_histogram_kernels(KernelRegistry &registry) {
                 const int gj = box.lo.y + j;
                 for (int k = 0; k < nz; ++k) {
                   const int gk = box.lo.z + k;
-                  if (covered(gi, gj, gk))
+                  if (covered(gi, gj, gk) ||
+                      (params.shell && !in_shell(*params.shell, level.geom, gi, gj, gk)))
                     continue;
                   const double value = static_cast<double>(values(i, j, k));
                   if (!std::isfinite(value) || value < lo || value > hi)
@@ -213,7 +227,12 @@ void register_histogram_kernels(KernelRegistry &registry) {
             for (int iy = 0; iy < ny_bins; ++iy)
               out(ix, iy) = 0.0;
 
+          const bool density_weight = params.weight_mode == "density_times_volume";
+          if (density_weight && (inputs.size() != 3 || inputs[0].desc().rank != 3))
+            throw std::invalid_argument("density_times_volume requires a 3D density weight field");
           if (inputs[0].desc().rank != 3) {
+            if (params.shell)
+              throw std::invalid_argument("radial_range requires a 3D AMR field");
             const auto count =
                 static_cast<std::size_t>(inputs[0].desc().element_count());
             for (std::size_t input = 1; input < inputs.size(); ++input) {
@@ -258,6 +277,7 @@ void register_histogram_kernels(KernelRegistry &registry) {
           if (coverage && !coverage->intersects(block_lo, block_hi)) coverage = nullptr;
           const double cell_volume =
               level.geom.dx[0] * level.geom.dx[1] * level.geom.dx[2];
+          const double input_weight_scale = density_weight ? cell_volume : 1.0;
           auto accumulate = [&](auto... typed_inputs) {
             static_assert(sizeof...(typed_inputs) == 2 ||
                           sizeof...(typed_inputs) == 3);
@@ -271,6 +291,8 @@ void register_histogram_kernels(KernelRegistry &registry) {
                 for (int k = 0; k < nz; ++k) {
                   const int32_t cell[] = {gi, gj, box.lo.z + k};
                   if (coverage && coverage->contains(cell)) continue;
+                  if (params.shell && !in_shell(*params.shell, level.geom, gi, gj, cell[2]))
+                    continue;
                   const double x = static_cast<double>(x_values(i, j, k));
                   const int ix = x_bin(x);
                   if (ix < 0) continue;
@@ -279,7 +301,7 @@ void register_histogram_kernels(KernelRegistry &registry) {
                   double weight = 1.0;
                   if constexpr (sizeof...(typed_inputs) == 3) {
                     weight =
-                        static_cast<double>(std::get<2>(typed).grid()(i, j, k));
+                        static_cast<double>(std::get<2>(typed).grid()(i, j, k)) * input_weight_scale;
                     if (!std::isfinite(weight))
                       continue;
                   } else if (params.weight_mode == "cell_mass") {

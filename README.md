@@ -169,14 +169,32 @@ and writes `stellar_projection_yz.png`.
 bins, excluding coarse cells covered by finer AMR grids. Specify positive ranges
 in g/cm³ and K; cells outside either range are omitted. Density and temperature
 fields are inferred from plotfile metadata, or can be set with `--density FIELD`
-and `--temperature FIELD`.
+and `--temperature FIELD`. `histogram` is an alias for `temperature-density`.
+Pass `--radial-range-kpc MIN MAX` to include only cells whose centers satisfy
+`MIN < r < MAX` about the origin (or `--center-kpc X Y Z`). Omit the option to
+include the full volume. The command assumes plotfile lengths are in cm.
 
 ```bash
-kangaroo temperature-density /path/to/plt000100 --campaign my_run \
-  --density-range 1e-30 1e-20 --temperature-range 10 1e9 --bins 128 128 \
+kangaroo histogram /path/to/plt000100 --campaign my_run \
+  --density-range 1e-30 1e-20 --temperature-range 10 1e9 --radial-range-kpc 10 50 \
   -- --time=02:00:00
 kangaroo plot-temperature-density plt000100 --campaign my_run
 ```
+
+To make an **ejecta-mass weighted** diagram for the same shell:
+
+```bash
+kangaroo histogram /path/to/plt000100 --campaign my_run \
+  --density-range 1e-30 1e-20 --temperature-range 10 1e9 \
+  --radial-range-kpc 10 50 --ejecta-density scalar_0
+```
+
+Pass the plotfile field holding the ejecta **partial density** in g/cm³, not a
+mass fraction. The axes are still gas density and temperature, but each cell
+contributes `ejecta_density × cell volume`. This writes
+`temperature_density_ejecta_histogram.json` alongside the gas histogram without
+replacing it. `kangaroo plot-temperature-density` plots each available histogram;
+the ejecta image is `temperature_density_ejecta.png`.
 
 `temperature_density/temperature_density_histogram.json` stores the physical
 bin edges, mass per bin in solar masses (density index first), and total in-range
