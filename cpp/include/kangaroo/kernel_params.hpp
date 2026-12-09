@@ -126,6 +126,21 @@ struct UniformProjectionParams {
                             accumulator_id & expression & variables)
 };
 
+struct SkyProjectionParams {
+  std::array<double, 3> observer{};
+  std::array<double, 3> longitude_zero{1.0, 0.0, 0.0};
+  std::array<double, 3> east{0.0, 1.0, 0.0};
+  std::array<double, 3> north{0.0, 0.0, 1.0};
+  std::array<double, 2> distance_bounds{0.0, std::numeric_limits<double>::infinity()};
+  int32_t nside = 0;
+  int32_t accumulator_id = -1;
+  std::string expression;
+  std::vector<std::string> variables;
+  std::shared_ptr<const BoxSpatialIndex> coverage_index;  // Built locally from the plan.
+  KANGAROO_SERIALIZE_FIELDS(observer & longitude_zero & east & north &
+                            distance_bounds & nside & accumulator_id & expression & variables)
+};
+
 struct FieldExprParams {
   std::string expression;
   std::vector<std::string> variables;
@@ -238,7 +253,7 @@ using KernelParamsIR =
                  Histogram2DParams, ParticleFieldParams, ParticleCicGridParams,
                  ParticleCicProjectionParams, ScalarParams, ValuesParams,
                  FiniteOnlyParams, ParticleHistogramParams, TopKModesParams,
-                 SliceFinalizeParams>;
+                 SliceFinalizeParams, SkyProjectionParams>;
 
 template <typename Params>
 const Params &require_kernel_params(const KernelParamsIR &params,

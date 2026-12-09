@@ -33,6 +33,7 @@ from .kernel_params import (
     ParticleCicGridParams,
     ParticleCicProjectionParams,
     RadialShell,
+    SkyProjectionParams,
     SliceFinalizeParams,
     ToomreProfileParams,
     UniformProjectionParams,
@@ -44,6 +45,8 @@ from .reduction import (
     ReducedField,
     resolve_reduce_fan_in,
 )
+from .runmeta import LevelMeta
+from .sky import Vector3, sky_distance_bounds, sky_frame, sky_nside, vector3
 
 
 def _fixed_f64(field: FieldRef, elements: int | float) -> OutputRef:
@@ -576,6 +579,102 @@ class UniformProjection:
         if self.worker_local:
             return self._lower_worker_projection(ctx)
         return self._lower_amr_projection(ctx)
+
+
+class SkyProjection:
+    def __init__(
+        self,
+        field: int | None,
+        *,
+        observer: Vector3,
+        toward_center: Vector3,
+        north: Vector3,
+        nside: int,
+        distance_bounds: tuple[float, float | None] = (0.0, None),
+        expression: str = "",
+        variables: tuple[tuple[str, int], ...] = (),
+        out_name: str = "sky_projection",
+    ) -> None:
+        self.field = field
+        self.observer = vector3(observer, "observer")
+        self.longitude_zero, self.east, self.north = sky_frame(toward_center, north)
+        self.nside = sky_nside(nside)
+        self.distance_bounds = sky_distance_bounds(distance_bounds)
+        self.expression = expression
+        self.variables = variables
+        self.out_name = out_name
+
+    def lower(self, ctx: LoweringContext):
+        ds = ctx.dataset
+        out = ctx.output_field(self.out_name)
+        if self.variables:
+            inputs = [FieldRef(fid) for _, fid in self.variables]
+        else:
+            assert self.field is not None
+            inputs = [FieldRef(self.field)]
+        geometry = dict(
+            observer=self.observer, longitude_zero=self.longitude_zero, east=self.east,
+            north=self.north, distance_bounds=self.distance_bounds, nside=self.nside,
+            accumulator_id=out.field,
+        )
+        accumulate = ctx.stage("sky_projection_worker_accumulate")
+        levels = ctx.runmeta.steps[ds.step].levels
+        blocks_by_level = [_sky_candidate_blocks(meta, self.observer, self.distance_bounds) for meta in levels]
+        # AMReX refinement covers whole coarse cells. A finer box outside the
+        # shell cannot mask any segment inside it, so omit it from the plan.
+        coverage_levels = [
+            meta if len(blocks) == len(meta.boxes) else LevelMeta(meta.geom, [meta.boxes[b] for b in blocks])
+            for meta, blocks in zip(levels, blocks_by_level, strict=True)
+        ]
+        for level, blocks in enumerate(blocks_by_level):
+            if not blocks:
+                continue
+            covered = _covered_boxes_payload(covered_volume_boxes(coverage_levels, level=level))
+            params = SkyProjectionParams(
+                **geometry, covered_boxes=covered, expression=self.expression,
+                variables=tuple(name for name, _ in self.variables),
+            )
+            # Bound the block-list size carried by each template and its tasks.
+            batch_size = 256
+            for start in range(0, len(blocks), batch_size):
+                accumulate.map_blocks(
+                    name=f"sky_projection_l{level}_b{blocks[start]}",
+                    kernel="sky_projection_worker_accumulate",
+                    domain=ctx.domain(step=ds.step, level=level, blocks=blocks[start:start + batch_size]),
+                    inputs=inputs, outputs=[], params=params,
+                )
+        finalize = ctx.stage("sky_projection_worker_finalize", after=[accumulate])
+        finalize.map_blocks(
+            name="sky_projection_worker_finalize",
+            kernel="sky_projection_worker_finalize",
+            domain=ctx.domain(step=ds.step, level=ds.level, blocks=[0]),
+            inputs=[], outputs=[_fixed_f64(out, 12 * self.nside**2)],
+            params=SkyProjectionParams(**geometry),
+        )
+        return ctx.fragment([accumulate, finalize])
+
+
+def _sky_candidate_blocks(meta: LevelMeta, observer: Vector3, bounds: tuple[float, float]) -> Sequence[int]:
+    if bounds == (0.0, math.inf):
+        return range(len(meta.boxes))
+    # Cull blocks wholly outside the distance shell before requesting any fields.
+    geom = meta.geom
+    scale = max(map(abs, (*geom.x0, *observer)))
+    result = []
+    for block, box in enumerate(meta.boxes):
+        edges = [
+            (geom.x0[a] + (box.lo[a] - geom.index_origin[a]) * geom.dx[a] - observer[a],
+             geom.x0[a] + (box.hi[a] + 1 - geom.index_origin[a]) * geom.dx[a] - observer[a])
+            for a in range(3)
+        ]
+        near = math.hypot(*(max(lo, -hi, 0.0) for lo, hi in edges))
+        far = math.hypot(*(max(-lo, hi) for lo, hi in edges))
+        # Pad relative to the input scale as well: even near the observer,
+        # computing an edge can cancel large plotfile coordinates.
+        pad = 16 * sys.float_info.epsilon * max(scale, far)
+        if near - pad <= bounds[1] and far + pad >= bounds[0]:
+            result.append(block)
+    return result
 
 
 class ParticleCICProjection:

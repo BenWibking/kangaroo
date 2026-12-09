@@ -35,6 +35,7 @@ from .fb import (
     PlotfileLoadParams,
     RadialShell,
     ScalarParams,
+    SkyProjectionParams,
     SliceFinalizeParams,
     Stage,
     TaskTemplate,
@@ -184,6 +185,13 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             params.expression = value.expression
             params.variables = list(value.variables)
         return KernelParams.KernelParams.UniformProjectionParams, params
+    if isinstance(value, p.SkyProjectionParams):
+        params = SkyProjectionParams.SkyProjectionParamsT(
+            list(value.observer), list(value.longitude_zero), list(value.east), list(value.north),
+            list(value.distance_bounds), value.nside, value.accumulator_id,
+            value.expression, list(value.variables),
+        )
+        return KernelParams.KernelParams.SkyProjectionParams, params
     if isinstance(value, p.FieldExprParams):
         return KernelParams.KernelParams.FieldExprParams, FieldExprParams.FieldExprParamsT(
             value.expression, list(value.variables)

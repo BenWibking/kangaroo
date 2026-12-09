@@ -47,6 +47,7 @@ set(KANGAROO_RUNTIME_SOURCES
   src/kernels/core_kernels.cpp
   src/kernels/flux_kernels.cpp
   src/kernels/grid_kernels.cpp
+  src/kernels/sky_projection.cpp
   src/kernels/histogram_kernels.cpp
   src/kernels/particle_kernels.cpp
   src/kernels/reduction_kernels.cpp

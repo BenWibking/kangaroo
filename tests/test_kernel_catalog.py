@@ -58,6 +58,8 @@ EXPECTED_DEFAULT_KERNELS = {
     "uniform_projection_accumulate",
     "uniform_projection_worker_accumulate",
     "uniform_projection_worker_finalize",
+    "sky_projection_worker_accumulate",
+    "sky_projection_worker_finalize",
     "uniform_slice",
     "uniform_slice_add",
     "uniform_slice_cellavg_accumulate",

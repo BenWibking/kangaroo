@@ -94,6 +94,20 @@ class UniformProjectionParams:
 
 
 @dataclass(frozen=True)
+class SkyProjectionParams:
+    observer: tuple[float, float, float]
+    longitude_zero: tuple[float, float, float]
+    east: tuple[float, float, float]
+    north: tuple[float, float, float]
+    distance_bounds: tuple[float, float]
+    nside: int
+    accumulator_id: int
+    covered_boxes: CoveredBoxes = ()
+    expression: str = ""
+    variables: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class FieldExprParams:
     expression: str = ""
     variables: tuple[str, ...] = ()
@@ -202,6 +216,7 @@ KernelParams: TypeAlias = (
     | ToomreProfileParams
     | UniformSliceCellParams
     | UniformProjectionParams
+    | SkyProjectionParams
     | FieldExprParams
     | UniformSliceParams
     | Histogram1DParams

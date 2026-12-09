@@ -274,6 +274,20 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
     out.variables = p.variables;
     return out;
   }
+  case fb::KernelParams::SkyProjectionParams: {
+    const auto &p = *input.AsSkyProjectionParams();
+    SkyProjectionParams out;
+    out.observer = copy_array<double, 3>(p.observer, "sky observer");
+    out.longitude_zero = copy_array<double, 3>(p.longitude_zero, "sky longitude zero");
+    out.east = copy_array<double, 3>(p.east, "sky east");
+    out.north = copy_array<double, 3>(p.north, "sky north");
+    out.distance_bounds = copy_array<double, 2>(p.distance_bounds, "sky distance bounds");
+    out.nside = p.nside;
+    out.accumulator_id = p.accumulator_id;
+    out.expression = p.expression;
+    out.variables = p.variables;
+    return out;
+  }
   case fb::KernelParams::FieldExprParams: {
     const auto &p = *input.AsFieldExprParams();
     return FieldExprParams{p.expression, p.variables};
