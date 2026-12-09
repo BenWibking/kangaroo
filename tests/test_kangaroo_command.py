@@ -130,6 +130,32 @@ def test_temperature_density_submission_options(tmp_path: Path) -> None:
     assert "positive" in result.stderr
 
 
+@pytest.mark.parametrize("command", ["histogram", "temperature-density"])
+def test_histogram_shell_submission(tmp_path: Path, command: str) -> None:
+    result = run_kangaroo(
+        command, str(tmp_path), "--density-range", "1e-30", "1e-20",
+        "--temperature-range", "10", "1e9", "--radial-range-kpc", "10", "50",
+        "--center-kpc", "-2", "0", "1", "--ejecta-density", "scalar_0", "--dry-run",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "make_temperature_density.submit" in result.stdout
+    assert "--radial-range-kpc 10 50 --center-kpc -2 0 1 --ejecta-density scalar_0" in result.stdout
+    assert "temperature_density_ejecta_histogram.json" in result.stdout
+
+
+@pytest.mark.parametrize("options", [
+    ["--radial-range-kpc", "50", "10"], ["--radial-range-kpc", "0", "nan"],
+    ["--center-kpc", "0", "0", "0"],
+])
+def test_histogram_rejects_invalid_shell_before_submission(tmp_path: Path, options: list[str]) -> None:
+    result = run_kangaroo(
+        "histogram", str(tmp_path), "--density-range", "1", "10",
+        "--temperature-range", "1", "10", "--dry-run", *options,
+    )
+    assert result.returncode == 2
+    assert "--radial-range-kpc" in result.stderr
+
+
 def test_submission_preserves_spack_selection(tmp_path: Path) -> None:
     plotfile = tmp_path / "plt000100"
     plotfile.mkdir()

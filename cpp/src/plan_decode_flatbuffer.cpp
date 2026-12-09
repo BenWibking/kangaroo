@@ -34,6 +34,13 @@ std::array<To, N> copy_array(const std::vector<From> &input, const char *name) {
   return output;
 }
 
+std::optional<RadialShell> decode_shell(const std::unique_ptr<fb::RadialShellT> &p) {
+  if (!p)
+    return std::nullopt;
+  return RadialShell{p->r_min, p->r_max,
+                     copy_array<double, 3>(p->center, "radial shell center")};
+}
+
 ExecPlane decode_plane(fb::ExecPlane plane) {
   switch (plane) {
   case fb::ExecPlane::Chunk:
@@ -297,6 +304,7 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
   case fb::KernelParams::Histogram1DParams: {
     const auto &p = *input.AsHistogram1DParams();
     Histogram1DParams out;
+    out.shell = decode_shell(p.shell);
     out.range = copy_array<double, 2>(p.bounds, "histogram range");
     out.bins = p.bins;
     return out;
@@ -304,6 +312,7 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
   case fb::KernelParams::Histogram2DParams: {
     const auto &p = *input.AsHistogram2DParams();
     Histogram2DParams out;
+    out.shell = decode_shell(p.shell);
     out.x_range = copy_array<double, 2>(p.x_range, "histogram x range");
     out.y_range = copy_array<double, 2>(p.y_range, "histogram y range");
     out.bins = copy_array<int32_t, 2>(p.bins, "histogram bins");

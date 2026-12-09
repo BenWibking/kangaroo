@@ -623,9 +623,18 @@ class Array(LazyValue):
         bins: int,
         range: tuple[float, float],
         weights: "Array | None" = None,
+        radial_range: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
     ) -> "Histogram":
-        """Build a lazy one-dimensional histogram reduction."""
+        """Build a lazy one-dimensional histogram reduction.
 
+        For AMR fields, ``radial_range=(r_min, r_max)`` selects cell centers
+        strictly between the two spherical radii about ``center`` (default:
+        the coordinate origin). Use dataset length units for both.
+        """
+
+        if radial_range is not None:
+            self._require_unbounded_amr("histogram")
         if weights is not None:
             self._require_array(weights)
         handle = self.dataset._pipeline.histogram1d(
@@ -633,6 +642,8 @@ class Array(LazyValue):
             hist_range=range,
             bins=bins,
             weights=None if weights is None else weights._field_handle,
+            radial_range=radial_range,
+            center=center,
             domain=self._expression_domain(),
             reduce_fan_in=config.get("reduction.fan_in"),
         )
@@ -645,9 +656,18 @@ class Array(LazyValue):
         bins: tuple[int, int],
         range: tuple[tuple[float, float], tuple[float, float]],
         weights: "Array | None" = None,
+        radial_range: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
     ) -> "Histogram2D":
-        """Build a lazy two-dimensional histogram reduction."""
+        """Build a lazy two-dimensional histogram reduction.
 
+        For AMR fields, ``radial_range=(r_min, r_max)`` selects cell centers
+        strictly between the two spherical radii about ``center`` (default:
+        the coordinate origin). Use dataset length units for both.
+        """
+
+        if radial_range is not None:
+            self._require_unbounded_amr("histogram2d")
         self._require_array(other)
         if weights is not None:
             self._require_array(weights)
@@ -658,6 +678,8 @@ class Array(LazyValue):
             y_range=range[1],
             bins=bins,
             weights=None if weights is None else weights._field_handle,
+            radial_range=radial_range,
+            center=center,
             domain=self._expression_domain(),
             reduce_fan_in=config.get("reduction.fan_in"),
         )

@@ -194,7 +194,25 @@ The first array supplies the x values and the second supplies the y values.
 `bins` and `range` contain one entry per axis. `weights` is optional. All input
 arrays must share one dataset view and physical domain.
 
-AMR coverage is handled in the same way as for one-dimensional histograms.
+To restrict either AMR histogram to a spherical shell, pass `radial_range` in
+**dataset length units**. For example, for a dataset whose coordinates are in
+cm, this bins density and temperature only between 10 and 50 kpc:
+
+```python
+kpc = 3.085677581e21  # cm
+phase = ds["density"].histogram2d(
+    ds["temperature"],
+    bins=(256, 256),
+    range=((1.0e-30, 1.0e-20), (1.0, 1.0e8)),
+    radial_range=(10 * kpc, 50 * kpc),
+    center=(0.0, 0.0, 0.0),  # optional; defaults to the coordinate origin
+)
+```
+
+A cell contributes only if its center satisfies `r_min < r < r_max`; cells
+on either boundary are excluded. As with an unrestricted histogram, covered
+coarse cells do not contribute, and `weights` can be supplied independently.
+The shell selects cells in 3D, so it is not available on slices or projections.
 
 ## Vorticity magnitude
 

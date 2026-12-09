@@ -29,5 +29,8 @@ if [[ "${KANGAROO_PROGRESS:-0}" == "1" ]]; then
   set -- "$@" --progress
 fi
 
+if [[ -n "${OUTPUT_JSON:-}" ]]; then
+  set -- "$@" --output-json "$OUTPUT_JSON"
+fi
 kangaroo_launch "$REPO_ROOT/scripts/plotfile_temperature_density.py" -- \
-  "$@" --output-json "${OUTPUT_JSON:-temperature_density_histogram.json}"
+  "$@"

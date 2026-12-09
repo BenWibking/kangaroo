@@ -1386,6 +1386,8 @@ class Pipeline:
         bins: int,
         out: str | None = None,
         weights: int | FieldHandle | None = None,
+        radial_range: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: int | None = None,
     ) -> Histogram1DHandle:
@@ -1397,6 +1399,8 @@ class Pipeline:
             bins=bins,
             out_name=out_name,
             weight_field=weight_field,
+            radial_range=radial_range,
+            center=center,
             domain=domain,
             reduce_fan_in=reduce_fan_in,
         ).lower(self._ctx)
@@ -1420,6 +1424,8 @@ class Pipeline:
         weights: int | FieldHandle | None = None,
         weight_mode: str = "input",
         log_bins: bool = False,
+        radial_range: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: int | None = None,
     ) -> Histogram2DHandle:
@@ -1435,6 +1441,8 @@ class Pipeline:
             weight_field=weight_field,
             weight_mode=weight_mode,
             log_bins=log_bins,
+            radial_range=radial_range,
+            center=center,
             domain=domain,
             reduce_fan_in=reduce_fan_in,
         ).lower(self._ctx)

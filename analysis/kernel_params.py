@@ -122,10 +122,18 @@ class UniformSliceParams:
 
 
 @dataclass(frozen=True)
+class RadialShell:
+    r_min: float
+    r_max: float
+    center: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class Histogram1DParams:
     range: tuple[float, float] = (0.0, 1.0)
     bins: int = 1
     covered_boxes: CoveredBoxes = ()
+    shell: RadialShell | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,7 @@ class Histogram2DParams:
     weight_mode: str = "input"
     covered_boxes: CoveredBoxes = ()
     log_bins: bool = False
+    shell: RadialShell | None = None
 
 
 @dataclass(frozen=True)

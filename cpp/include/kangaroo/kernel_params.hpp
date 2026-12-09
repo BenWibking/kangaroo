@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include <hpx/datastructures/serialization/optional.hpp>
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/string.hpp>
 #include <hpx/serialization/variant.hpp>
@@ -153,11 +155,19 @@ struct UniformSliceParams {
   KANGAROO_SERIALIZE_FIELDS(axis & coord & rect & resolution)
 };
 
+struct RadialShell {
+  double r_min = 0.0;
+  double r_max = 0.0;
+  std::array<double, 3> center{};
+  KANGAROO_SERIALIZE_FIELDS(r_min & r_max & center)
+};
+
 struct Histogram1DParams {
   std::array<double, 2> range{0.0, 1.0};
   int32_t bins = 1;
   std::shared_ptr<const CoveredBoxListIR> covered_boxes;
-  KANGAROO_SERIALIZE_FIELDS(range &bins)
+  std::optional<RadialShell> shell;
+  KANGAROO_SERIALIZE_FIELDS(range & bins & shell)
 };
 
 struct Histogram2DParams {
@@ -167,7 +177,8 @@ struct Histogram2DParams {
   std::string weight_mode{"input"};
   bool log_bins = false;
   std::shared_ptr<const BoxSpatialIndex> coverage_index;  // Built locally from the plan.
-  KANGAROO_SERIALIZE_FIELDS(x_range & y_range & bins & weight_mode & log_bins)
+  std::optional<RadialShell> shell;
+  KANGAROO_SERIALIZE_FIELDS(x_range & y_range & bins & weight_mode & log_bins & shell)
 };
 
 struct ParticleFieldParams {

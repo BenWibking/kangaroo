@@ -15,11 +15,12 @@ def plot_histogram(input_path: Path, output: Path) -> None:
     density = np.asarray(data["density_edges"], dtype=float)
     temperature = np.asarray(data["temperature_edges"], dtype=float)
     mass = np.asarray(data["mass_msun"], dtype=float)
+    material = "Ejecta" if data.get("weighting") == "ejecta_mass" else "Gas"
     fig, ax = plt.subplots(figsize=(7, 5), layout="constrained")
     try:
         ax.set(xscale="log", yscale="log", xlim=(density[0], density[-1]),
                ylim=(temperature[0], temperature[-1]), xlabel=r"Gas density [g cm$^{-3}$]",
-               ylabel="Temperature [K]", title="Mass-weighted density–temperature phase diagram")
+               ylabel="Temperature [K]", title=f"{material} mass-weighted density–temperature phase diagram")
         positive = mass[mass > 0]
         if positive.size:
             lo, hi = float(positive.min()), float(positive.max())
@@ -27,9 +28,9 @@ def plot_histogram(input_path: Path, output: Path) -> None:
                 lo, hi = lo / 10.0, hi * 10.0
             mesh = ax.pcolormesh(density, temperature, np.ma.masked_less_equal(mass.T, 0),
                                  norm=LogNorm(vmin=lo, vmax=hi), shading="flat")
-            fig.colorbar(mesh, ax=ax, label=r"Gas mass per bin [$M_\odot$]")
+            fig.colorbar(mesh, ax=ax, label=rf"{material} mass per bin [$M_\odot$]")
         else:
-            ax.text(0.5, 0.5, "No gas mass in the selected range", ha="center", transform=ax.transAxes)
+            ax.text(0.5, 0.5, f"No {material.lower()} mass in the selected range", ha="center", transform=ax.transAxes)
         fig.savefig(output, dpi=200)
     finally:
         plt.close(fig)

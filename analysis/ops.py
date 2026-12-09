@@ -32,6 +32,7 @@ from .kernel_params import (
     Histogram2DParams,
     ParticleCicGridParams,
     ParticleCicProjectionParams,
+    RadialShell,
     SkyProjectionParams,
     SliceFinalizeParams,
     ToomreProfileParams,
@@ -1894,6 +1895,26 @@ class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
         return ctx.fragment(reductions.stages)
 
 
+def _histogram_shell(
+    radial_range: tuple[float, float] | None,
+    center: tuple[float, float, float] | None,
+) -> RadialShell | None:
+    if radial_range is None:
+        if center is not None:
+            raise ValueError("center requires radial_range")
+        return None
+    if len(radial_range) != 2:
+        raise ValueError("radial_range must contain two radii")
+    r_min, r_max = map(float, radial_range)
+    if not (0.0 <= r_min < r_max and math.isfinite(r_max)):
+        raise ValueError("radial_range must be finite with 0 <= r_min < r_max")
+    if center is None:
+        center = (0.0, 0.0, 0.0)
+    if len(center) != 3 or not all(math.isfinite(v) for v in center):
+        raise ValueError("center must contain three finite coordinates")
+    return RadialShell(r_min, r_max, tuple(map(float, center)))
+
+
 class Histogram1D:
     def __init__(
         self,
@@ -1903,6 +1924,8 @@ class Histogram1D:
         bins: int,
         out_name: str = "histogram1d",
         weight_field: int | None = None,
+        radial_range: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: Optional[int] = None,
     ) -> None:
@@ -1911,6 +1934,7 @@ class Histogram1D:
         self.bins = bins
         self.out_name = out_name
         self.weight_field = weight_field
+        self.shell = _histogram_shell(radial_range, center)
         self.domain = domain
         self.reduce_fan_in = reduce_fan_in
 
@@ -1968,6 +1992,7 @@ class Histogram1D:
                         range=(float(lo), float(hi)),
                         bins=int(self.bins),
                         covered_boxes=covered_payload,
+                        shell=self.shell,
                     ),
                 )
             reductions.add_stage(stage, outputs=[hist_field])
@@ -2038,6 +2063,8 @@ class Histogram2D:
         weight_field: int | None = None,
         weight_mode: str = "input",
         log_bins: bool = False,
+        radial_range: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: Optional[int] = None,
     ) -> None:
@@ -2050,12 +2077,15 @@ class Histogram2D:
         self.weight_field = weight_field
         self.weight_mode = weight_mode
         self.log_bins = log_bins
+        self.shell = _histogram_shell(radial_range, center)
         self.domain = domain
         self.reduce_fan_in = reduce_fan_in
 
     def lower(self, ctx: LoweringContext):
         ds = ctx.dataset
         nx, ny = self.bins
+        if self.weight_mode == "density_times_volume" and self.weight_field is None:
+            raise ValueError("density_times_volume requires a density weight field")
         if nx <= 0 or ny <= 0:
             raise ValueError("bins must be positive")
         x0, x1 = self.x_range
@@ -2113,6 +2143,7 @@ class Histogram2D:
                     weight_mode=self.weight_mode,
                     covered_boxes=covered_payload,
                     log_bins=self.log_bins,
+                    shell=self.shell,
                 ),
             )
             reductions.add_stage(stage, outputs=[hist_field])

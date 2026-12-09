@@ -111,13 +111,15 @@ def test_plotfile_reader_particles_diskgalaxy() -> None:
     assert int(stage_chunk["count"]) == stage_chunk["data"].shape[0]
 
 
-def _write_grown_plotfile(root, ngrow: int, *, single_precision: bool = False) -> list[float]:
+def _write_grown_plotfile(root, ngrow: int, *, single_precision: bool = False, ejecta: bool = False) -> list[float]:
     """A one-level 4^3 plotfile with one 2x4x4 grid pair whose FABs are stored
     over their grown boxes, ghost cells holding a sentinel. Returns grid 1's
     valid values in x-fastest order."""
     os.makedirs(root / "Level_0")
+    fields = "2\nrho\nscalar_0" if ejecta else "1\nrho"
+    ncomp = 2 if ejecta else 1
     (root / "Header").write_text(
-        "HyperCLaw-V1.1\n1\nrho\n3\n0.0\n0\n0 0 0\n4 4 4\n\n"
+        f"HyperCLaw-V1.1\n{fields}\n3\n0.0\n0\n0 0 0\n4 4 4\n\n"
         "((0,0,0) (3,3,3) (0,0,0))\n0\n1 1 1\n0\n0\n"
         "0 2 0.0\n0\n0 2\n0 4\n0 4\n2 4\n0 4\n0 4\nLevel_0/Cell\n"
     )
@@ -136,20 +138,25 @@ def _write_grown_plotfile(root, ngrow: int, *, single_precision: bool = False) -
         ghi = [v + ngrow for v in hi]
         offsets.append(len(data))
         box = f"(({glo[0]},{glo[1]},{glo[2]}) ({ghi[0]},{ghi[1]},{ghi[2]}) (0,0,0))"
-        data += f"FAB {desc}{box} 1\n".encode()
+        data += f"FAB {desc}{box} {ncomp}\n".encode()
+        tracer = bytearray()
         for k in range(glo[2], ghi[2] + 1):
             for j in range(glo[1], ghi[1] + 1):
                 for i in range(glo[0], ghi[0] + 1):
                     valid = all(lo[a] <= c <= hi[a] for a, c in enumerate((i, j, k)))
                     value = 1.0 + i + 10.0 * j + 100.0 * k if valid else -1.0e30
                     data += struct.pack(scalar_format, value)
+                    if ejecta:
+                        tracer += struct.pack(scalar_format, value * 0.001)
                     if valid and grid == 1:
                         expected.append(value)
+        data += tracer
     (root / "Level_0" / "Cell_D_00000").write_bytes(bytes(data))
-    lines = ["1", "1", "1", str(ngrow), "(2 0"]
+    lines = ["1", "1", str(ncomp), str(ngrow), "(2 0"]
     lines += [f"(({lo[0]},{lo[1]},{lo[2]}) ({hi[0]},{hi[1]},{hi[2]}) (0,0,0))" for lo, hi in boxes]
     lines += [")", "2"] + [f"FabOnDisk: Cell_D_00000 {o}" for o in offsets]
-    lines += ["", "2,1", "-1e30,", "-1e30,", "", "2,1", "1e30,", "1e30,", ""]
+    lines += ["", f"2,{ncomp}", *(["-1e30," * ncomp] * 2), "",
+              f"2,{ncomp}", *(["1e30," * ncomp] * 2), ""]
     (root / "Level_0" / "Cell_H").write_text("\n".join(lines) + "\n")
     return expected
 
@@ -166,43 +173,57 @@ def test_read_fab_crops_stored_ghost_cells(tmp_path) -> None:
     assert -1.0e30 not in values
 
 
-def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path) -> None:
+@pytest.mark.parametrize(("restrict_radius", "ejecta"), [(False, False), (True, False), (True, True)])
+def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path, restrict_radius: bool, ejecta: bool) -> None:
     import numpy as np
 
     from scripts.plotfile_flux_surface import MSUN_G
 
     repo = Path(__file__).resolve().parents[1]
     plotfile = tmp_path / "plt"
-    values = _write_grown_plotfile(plotfile, ngrow=1)
+    values = _write_grown_plotfile(plotfile, ngrow=1, ejecta=ejecta)
     # The two blocks are offset by two cells along x. Use rho for both axes
-    # in this single-field plotfile to check loading, weighting and output units.
+    # in this synthetic plotfile to check loading, weighting and output units.
     density = np.r_[values, np.asarray(values) - 2.0]
+    shell_args = []
+    if restrict_radius:
+        # Fixture lengths are in cm. The eight nearest cell centers around
+        # (2, 1, 1) are sqrt(3)/2 cm away, straddling the two blocks.
+        kpc = 3.0856775814913673e21
+        shell_args = ["--radial-range-kpc", str(0.8 / kpc), str(0.9 / kpc),
+                      "--center-kpc", str(2 / kpc), str(1 / kpc), str(1 / kpc)]
+        density = np.array([1 + i + 10*j + 100*k for i in (1, 2) for j in (0, 1) for k in (0, 1)])
     directory = tmp_path / "results/demo/plt/temperature_density"
     directory.mkdir(parents=True)
-    output = directory / "temperature_density_histogram.json"
+    stem = "temperature_density_ejecta" if ejecta else "temperature_density"
+    output = directory / f"{stem}_histogram.json"
     env = dict(os.environ, KANGAROO_EXECUTOR_MODE="streaming", KANGAROO_EVENT_LOG="",
                KANGAROO_REPO_ROOT=str(repo), MPLBACKEND="Agg")
     result = subprocess.run(
         [sys.executable, str(repo / "scripts/plotfile_temperature_density.py"), str(plotfile),
          "--density-range", "1", "1000", "--temperature-range", "1", "1000",
-         "--temperature", "rho", "--bins", "3", "4", "--output-json", str(output)],
+         "--temperature", "rho", "--bins", "3", "4", *shell_args,
+         *(["--ejecta-density", "scalar_0"] if ejecta else [])],
+        cwd=directory,
         env=env, capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
     payload = json.loads(output.read_text())
+    assert payload["weight_density_field"] == ("scalar_0" if ejecta else "rho")
+    mass = density * (0.001 if ejecta else 1.0) / MSUN_G
     expected, _, _ = np.histogram2d(
         density, density, bins=(payload["density_edges"], payload["temperature_edges"]),
-        weights=density / MSUN_G,
+        weights=mass,
     )
     np.testing.assert_allclose(payload["mass_msun"], expected, atol=0.0)
-    assert payload["total_mass_msun"] == pytest.approx(density.sum() / MSUN_G, abs=0.0)
+    assert payload["total_mass_msun"] == pytest.approx(mass.sum(), rel=1e-14, abs=0.0)
 
     result = subprocess.run(
         [str(repo / "scripts/kangaroo"), "plot-temperature-density", "plt", "--campaign", "demo"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert (directory / "temperature_density.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert (directory / f"{stem}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @pytest.mark.parametrize("save_trace", [True, False])

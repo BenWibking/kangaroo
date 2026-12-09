@@ -30,14 +30,16 @@ Usage: kangaroo jobs
 List your pending/running Kangaroo jobs with "kangaroo jobs", or submit an
 existing analysis batch job from this checkout.
 Commands: toomre-q, enclosed-sfr, cylindrical-flux, cylindrical-radial-flux,
-          spherical-flux, projection, temperature-density
+          spherical-flux, projection, temperature-density (alias: histogram)
 Plot commands: plot-cylindrical-flux, plot-cylindrical-radial-flux,
                plot-spherical-flux, plot-radial-flux-to-sfr,
                plot-wind-disk-angular-momentum-flux, plot-temperature-density
 
 For temperature-density, pass --density-range MIN MAX (g/cm^3) and
 --temperature-range MIN MAX (K). Optional: --bins NX NY (default: 128 128),
---density FIELD, --temperature FIELD.
+--density FIELD, --temperature FIELD. Use --ejecta-density FIELD to weight by
+passive scalar partial density times cell volume instead of gas mass. Select a shell with
+--radial-range-kpc MIN MAX (exclusive); --center-kpc X Y Z defaults to the origin.
 
 Outputs: results/CAMPAIGN/PLOTFILE/ANALYSIS/
 Set KANGAROO_CAMPAIGN to omit --campaign. Existing batch environment settings
@@ -80,6 +82,7 @@ run_plot() {
 }
 if [[ $# -eq 0 || "$1" == --help || "$1" == -h ]]; then usage; exit 0; fi
 command_name=$1
+if [[ "$command_name" == histogram ]]; then command_name=temperature-density; fi
 shift
 case "$command_name" in
   jobs)
@@ -142,9 +145,14 @@ case "$command_name" in
         ;;
       plot-temperature-density)
         output_dir="$plotfile_results/temperature_density"
-        input="$output_dir/temperature_density_histogram.json"
-        [[ -f "$input" ]] || fail "batch output does not exist: $input"
-        run_plot plot_temperature_density.py "$input" -o "$output_dir/temperature_density.png"
+        found=0
+        for stem in temperature_density temperature_density_ejecta; do
+          input="$output_dir/${stem}_histogram.json"
+          [[ -f "$input" ]] || continue
+          run_plot plot_temperature_density.py "$input" -o "$output_dir/${stem}.png"
+          found=1
+        done
+        [[ "$found" == 1 ]] || fail "no temperature-density histogram found in $output_dir"
         ;;
       plot-radial-flux-to-sfr)
         flux_input="$plotfile_results/cylindrical_radial_flux/cylindrical_radial_flux.json"
@@ -186,6 +194,7 @@ campaign=${KANGAROO_CAMPAIGN:-}
 dry_run=0
 sbatch_args=()
 analysis_args=()
+histogram_stem=temperature_density
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --campaign)
@@ -193,13 +202,18 @@ while [[ $# -gt 0 ]]; do
       campaign=$2; shift 2 ;;
     --campaign=*) campaign=${1#*=}; shift ;;
     --dry-run) dry_run=1; shift ;;
-    --bins|--density-range|--temperature-range)
+    --bins|--density-range|--temperature-range|--radial-range-kpc)
       [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
       [[ $# -ge 3 ]] || fail "$1 requires two values"
       analysis_args+=("$1" "$2" "$3"); shift 3 ;;
-    --density|--temperature)
+    --center-kpc)
+      [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
+      [[ $# -ge 4 ]] || fail "$1 requires three values"
+      analysis_args+=("$1" "$2" "$3" "$4"); shift 4 ;;
+    --density|--temperature|--ejecta-density)
       [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
       [[ $# -ge 2 && "$2" != --* ]] || fail "$1 requires a field name"
+      if [[ "$1" == --ejecta-density ]]; then histogram_stem=temperature_density_ejecta; fi
       analysis_args+=("$1" "$2"); shift 2 ;;
     --) shift; sbatch_args=("$@"); break ;;
     *) fail "unknown option '$1'; put Slurm options after --" ;;
@@ -221,7 +235,7 @@ case "$command_name" in
   temperature-density)
     python3 "$REPO_ROOT/scripts/plotfile_temperature_density.py" "$plotfile" \
       ${analysis_args[@]+"${analysis_args[@]}"} --validate-only || exit 2
-    exports+=("OUTPUT_JSON=$output_dir/temperature_density_histogram.json") ;;
+    exports+=("OUTPUT_JSON=$output_dir/${histogram_stem}_histogram.json") ;;
 esac
 batch_script="$REPO_ROOT/batch/make_${analysis_name}.submit"
 # Bash 3 with nounset treats an empty array as unset.

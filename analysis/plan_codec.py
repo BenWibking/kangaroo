@@ -33,6 +33,7 @@ from .fb import (
     ParticleHistogramParams,
     Plan,
     PlotfileLoadParams,
+    RadialShell,
     ScalarParams,
     SkyProjectionParams,
     SliceFinalizeParams,
@@ -133,6 +134,12 @@ def _graph_reduce(value: model_plan.GraphReduceSpec | None) -> GraphReduceSpec.G
     )
 
 
+def _shell(value: model_params.RadialShell | None) -> RadialShell.RadialShellT | None:
+    if value is None:
+        return None
+    return RadialShell.RadialShellT(value.r_min, value.r_max, list(value.center))
+
+
 def _params(value: model_params.KernelParams) -> tuple[int, Any]:
     p = model_params
     if isinstance(value, p.NoKernelParams):
@@ -195,11 +202,12 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
         )
     if isinstance(value, p.Histogram1DParams):
         return KernelParams.KernelParams.Histogram1DParams, Histogram1DParams.Histogram1DParamsT(
-            list(value.range), value.bins
+            list(value.range), value.bins, _shell(value.shell)
         )
     if isinstance(value, p.Histogram2DParams):
         return KernelParams.KernelParams.Histogram2DParams, Histogram2DParams.Histogram2DParamsT(
-            list(value.x_range), list(value.y_range), list(value.bins), value.weight_mode, value.log_bins
+            list(value.x_range), list(value.y_range), list(value.bins), value.weight_mode, value.log_bins,
+            _shell(value.shell),
         )
     if isinstance(value, p.ParticleFieldParams):
         return KernelParams.KernelParams.ParticleFieldParams, ParticleFieldParams.ParticleFieldParamsT(
