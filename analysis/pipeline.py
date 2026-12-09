@@ -185,6 +185,7 @@ class CylindricalFluxSurfaceIntegralHandle:
         for sign in ("negative", "positive")
         for name in CYLINDRICAL_FLUX_COMPONENTS
     )
+    has_hi_mass_flux: bool = False
 
     @property
     def field(self) -> int:
@@ -210,6 +211,7 @@ class CylindricalFluxSurfaceIntegralHandle:
             self.geometric_sections,
             self.components,
             self.temperature_bins,
+            self.has_hi_mass_flux,
         )
 
 
@@ -1234,10 +1236,18 @@ class Pipeline:
         height: float | Sequence[float],
         temperature: int | FieldHandle | None = None,
         temperature_bins: Sequence[float] | None = None,
+        hi_mass_flux: bool = False,
+        internal_energy: int | FieldHandle | None = None,
         out: str | None = None,
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: int | None = None,
     ) -> CylindricalFluxSurfaceIntegralHandle:
+        """Integrate bulk fluxes, optionally with one net H I mass flux per height.
+
+        H I flux requires a fixed radius, temperature (K), density (g/cm^3),
+        and volumetric internal energy (erg/cm^3). The H I diagnostic does
+        not depend on the bulk temperature bins.
+        """
         if len(momentum) != 3:
             raise ValueError("momentum must contain three fields")
         if len(magnetic_field) != 3:
@@ -1251,10 +1261,10 @@ class Pipeline:
             magnetic_field=tuple(self._as_field_id(comp) for comp in magnetic_field),
             radius=radius,
             height=height,
-            temperature=(
-                None if temperature is None else self._as_field_id(temperature)
-            ),
+            temperature=(None if temperature is None else self._as_field_id(temperature)),
             temperature_bins=temperature_bins,
+            hi_mass_flux=hi_mass_flux,
+            internal_energy=(None if internal_energy is None else self._as_field_id(internal_energy)),
             out_name=out_name,
             gamma=gamma,
             reduce_fan_in=reduce_fan_in,
@@ -1267,6 +1277,7 @@ class Pipeline:
             radii=op.radii,
             heights=op.heights,
             temperature_bins=op.temperature_bins,
+            has_hi_mass_flux=op.hi_mass_flux,
         )
 
     def toomre_q_profile(

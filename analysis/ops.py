@@ -23,6 +23,7 @@ from .buffer import (
     InitPolicy,
 )
 from .ctx import LoweringContext
+from .hydrogen_eos import hi_mass_fraction_expression
 from .kernel_params import (
     AmrSubboxPackParams,
     CylindricalFluxParams,
@@ -1618,6 +1619,15 @@ CYLINDRICAL_FLUX_COMPONENTS = (
 )
 
 
+def _cylindrical_flux_shape(num_surfaces: int, num_temperature_bins: int) -> tuple[int, ...]:
+    """Legacy bulk-flux shape, packing the last two axes when rank would exceed four."""
+    dims = [num_surfaces, 2] if num_surfaces > 1 else [2]
+    if num_temperature_bins > 1:
+        dims.append(num_temperature_bins)
+    sections, components = 2, len(CYLINDRICAL_FLUX_COMPONENTS)
+    return (*dims, sections, components) if len(dims) < 3 else (*dims, sections * components)
+
+
 class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
     def __init__(
         self,
@@ -1631,6 +1641,8 @@ class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
         height: float | Sequence[float],
         temperature: int | None = None,
         temperature_bins: Sequence[float] | None = None,
+        hi_mass_flux: bool = False,
+        internal_energy: int | None = None,
         out_name: str = "cylindrical_flux_surface_integral",
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: Optional[int] = None,
@@ -1649,6 +1661,8 @@ class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
             reduce_fan_in=reduce_fan_in,
         )
         self.heights = self._coerce_heights(height)
+        self.hi_mass_flux = hi_mass_flux
+        self.internal_energy = internal_energy
 
     @property
     def radius(self) -> float:
@@ -1736,26 +1750,28 @@ class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
             self.passive_scalar,
             *self.magnetic_field,
         ]
-        if self.temperature is not None:
+        hi_expression = ""
+        if self.hi_mass_flux:
+            if len(self.radii) != 1:
+                raise ValueError("hi_mass_flux requires a fixed radius")
+            if self.temperature is None or self.internal_energy is None:
+                raise ValueError("hi_mass_flux requires temperature and volumetric internal_energy")
+            input_fields.extend((self.temperature, self.internal_energy))
+            hi_expression = hi_mass_fraction_expression()
+        elif self.internal_energy is not None:
+            raise ValueError("internal_energy requires hi_mass_flux=True")
+        elif self.temperature is not None:
             input_fields.append(self.temperature)
         levels = ctx.runmeta.steps[ds.step].levels
         num_temperature_bins = (
             len(self.temperature_bins) - 1 if self.temperature_bins is not None else 1
         )
-        num_geometric_sections = 2
         num_surfaces = max(len(self.radii), len(self.heights))
-        out_shape_parts: list[int] = []
-        if num_surfaces > 1:
-            out_shape_parts.append(num_surfaces)
-        out_shape_parts.append(2)
-        if num_temperature_bins > 1:
-            out_shape_parts.append(num_temperature_bins)
-        num_components = len(CYLINDRICAL_FLUX_COMPONENTS)
-        if len(out_shape_parts) < 3:
-            out_shape_parts.extend((num_geometric_sections, num_components))
-        else:
-            out_shape_parts.append(num_geometric_sections * num_components)
-        out_shape = tuple(out_shape_parts)
+        out_shape = _cylindrical_flux_shape(num_surfaces, num_temperature_bins)
+        if self.hi_mass_flux:
+            # Each surface packs its ordinary bins followed by one signed H I scalar.
+            stride = math.prod(out_shape) // num_surfaces + 1
+            out_shape = (num_surfaces, stride) if num_surfaces > 1 else (stride,)
         radius_intersects = [False] * len(self.radii)
         height_intersects = [False] * len(self.heights)
 
@@ -1814,6 +1830,7 @@ class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
                         temperature_bins=tuple(self.temperature_bins or ()),
                         gamma=self.gamma,
                         covered_boxes=covered_payload,
+                        hi_mass_fraction_expression=hi_expression,
                     ),
                 )
             reductions.add_stage(accumulate_stage, outputs=[flux_field])
