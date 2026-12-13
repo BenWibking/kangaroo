@@ -1372,7 +1372,7 @@ def test_flux_surface_integral_runtime_outputs_temperature_bins(bulk) -> None:
         step=step,
         level=0,
         field=flux.field,
-        shape=(2, 2, 8 if bulk else 4),
+        shape=(2, 2, 10 if bulk else 4),
         dtype=np.float64,
         dataset=ds,
         block=0,
@@ -1380,19 +1380,202 @@ def test_flux_surface_integral_runtime_outputs_temperature_bins(bulk) -> None:
 
     if bulk:
         from scripts.plotfile_flux_surface import _bulk_profiles
+        assert len(flux.components) == 20
+        assert "vr_area_all" in flux.components
+        assert "T_area_outward" in flux.components
         means = _bulk_profiles(raw[..., 4:], np.array([0., 10., 20.]))
-        assert np.allclose(raw[0, :, 4:], [[1, 2, -6, 10], [1, 2, 6, 30]])
+        assert np.allclose(
+            raw[0, :, 4:],
+            [[1, 2, -6, 10, -3, 5], [1, 2, 6, 30, 3, 15]],
+        )
         assert means["all"]["temperature_density_weighted_K"] == 10
+        assert means["all"]["temperature_area_weighted_K"] == 10
         assert means["all"]["radial_velocity_density_weighted_kms"] == 0
+        assert means["all"]["radial_velocity_area_weighted_kms"] == 0
         assert means["outward"]["density_area_g_cm3"] == 2
         assert means["outward"]["radial_velocity_density_weighted_kms"] == pytest.approx(3e-5)
+        assert means["outward"]["radial_velocity_area_weighted_kms"] == pytest.approx(3e-5)
+        assert means["outward"]["temperature_density_weighted_K"] == 15
+        assert means["outward"]["temperature_area_weighted_K"] == 15
         assert means["outward"]["by_temperature"][0]["density_area_g_cm3"] is None
+        assert means["outward"]["by_temperature"][0]["radial_velocity_area_weighted_kms"] is None
+        assert means["outward"]["by_temperature"][0]["temperature_area_weighted_K"] is None
         raw = raw[..., :4]
     assert np.allclose(raw[0, 0], np.array([-6.0, -87.0, -87.0, -15.0]))
     assert np.allclose(raw[0, 1], np.zeros(4))
     assert np.allclose(raw[1, 0], np.zeros(4))
     assert np.allclose(raw[1, 1], np.array([6.0, 87.0, 87.0, 15.0]))
     assert np.allclose(raw.sum(axis=(0, 1)), np.zeros(4))
+
+
+def test_flux_surface_bulk_profiles_distinguishes_density_and_area_weights() -> None:
+    from scripts.plotfile_flux_surface import _bulk_profiles
+
+    rt = Runtime()
+    step = 11
+    levels = [
+        LevelMeta(
+            geom=LevelGeom(
+                dx=(1.0, 1.0, 1.0),
+                x0=(-1.0, -0.5, -0.5),
+                ref_ratio=1,
+            ),
+            boxes=[
+                BlockBox((0, 0, 0), (0, 0, 0)),
+                BlockBox((1, 0, 0), (1, 0, 0)),
+            ],
+        )
+    ]
+    runmeta = _runmeta_with_step_index(step, levels)
+    ds = open_dataset("memory://flux-bulk-weights", runmeta=runmeta, step=step, level=0, runtime=rt)
+    for fid in range(1, 11):
+        ds.register_field(f"f{fid}", fid)
+
+    # Block 0 at x=-0.5 has rhat=(-1,0,0), so momx=-2 gives vr=+2 (outward).
+    state_0 = _one_cell_state(rho=1.0, momx=-2.0, energy=10.0, scalar=1.0, bz=0.0)
+    # Block 1 at x=+0.5 has rhat=(+1,0,0), so momx=+18 gives vr=+6 (outward).
+    state_1 = _one_cell_state(rho=3.0, momx=18.0, energy=80.0, scalar=2.0, bz=0.0)
+    for block, state, temp in ((0, state_0, 5.0), (1, state_1, 15.0)):
+        for fid, values in state.items():
+            _set_block_double(ds, step=step, level=0, field=fid, block=block, values=values)
+        _set_block_double(
+            ds,
+            step=step,
+            level=0,
+            field=10,
+            block=block,
+            values=np.array([[[temp]]], dtype=np.float64),
+        )
+
+    pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=ds)
+    with pytest.raises(ValueError, match="bulk_profiles requires temperature and temperature_bins"):
+        pipe.flux_surface_integral(
+            1,
+            momentum=(2, 3, 4),
+            energy=5,
+            passive_scalar=6,
+            magnetic_field=(7, 8, 9),
+            radius=0.5,
+            temperature=10,
+            bulk_profiles=True,
+        )
+    with pytest.raises(ValueError, match="bulk_profiles requires temperature and temperature_bins"):
+        pipe.flux_surface_integral(
+            1,
+            momentum=(2, 3, 4),
+            energy=5,
+            passive_scalar=6,
+            magnetic_field=(7, 8, 9),
+            radius=0.5,
+            temperature_bins=[0.0, 10.0, 20.0],
+            bulk_profiles=True,
+        )
+
+    flux = pipe.flux_surface_integral(
+        1,
+        momentum=(2, 3, 4),
+        energy=5,
+        passive_scalar=6,
+        magnetic_field=(7, 8, 9),
+        radius=[0.4, 0.5],
+        temperature=10,
+        temperature_bins=[0.0, 10.0, 20.0],
+        bulk_profiles=True,
+        reduce_fan_in=2,
+    )
+    pipe.run()
+
+    raw = rt.get_task_chunk_array(
+        step=step,
+        level=0,
+        field=flux.field,
+        shape=(2, 2, 2, 10),
+        dtype=np.float64,
+        dataset=ds,
+        block=0,
+    )
+    means = _bulk_profiles(raw[1, :, :, 4:], np.array([0.0, 10.0, 20.0]))
+    for group in ("all", "outward"):
+        assert means[group]["area_cm2"] == pytest.approx(2.0)
+        assert means[group]["density_area_g_cm3"] == pytest.approx(2.0)
+        # Density-weighted: (1*2 + 3*6)/(1+3) = 5.0 cm/s; (1*5 + 3*15)/(1+3) = 12.5 K.
+        assert means[group]["radial_velocity_density_weighted_kms"] == pytest.approx(5.0e-5)
+        assert means[group]["temperature_density_weighted_K"] == pytest.approx(12.5)
+        # Area-weighted (thin-shell volume-weighted): (2 + 6)/2 = 4.0 cm/s; (5 + 15)/2 = 10.0 K.
+        assert means[group]["radial_velocity_area_weighted_kms"] == pytest.approx(4.0e-5)
+        assert means[group]["temperature_area_weighted_K"] == pytest.approx(10.0)
+
+
+def test_flux_surface_bulk_profiles_excludes_zero_vr_from_outward() -> None:
+    from scripts.plotfile_flux_surface import _bulk_profiles
+
+    rt = Runtime()
+    step = 12
+    levels = [
+        LevelMeta(
+            geom=LevelGeom(
+                dx=(1.0, 1.0, 1.0),
+                x0=(-1.0, -0.5, -0.5),
+                ref_ratio=1,
+            ),
+            boxes=[
+                BlockBox((0, 0, 0), (0, 0, 0)),
+                BlockBox((1, 0, 0), (1, 0, 0)),
+            ],
+        )
+    ]
+    runmeta = _runmeta_with_step_index(step, levels)
+    ds = open_dataset("memory://flux-bulk-zero-vr", runmeta=runmeta, step=step, level=0, runtime=rt)
+    for fid in range(1, 11):
+        ds.register_field(f"f{fid}", fid)
+
+    state_0 = _one_cell_state(rho=1.0, momx=0.0, energy=10.0, scalar=1.0, bz=0.0)
+    state_1 = _one_cell_state(rho=3.0, momx=12.0, energy=50.0, scalar=2.0, bz=0.0)
+    for block, state, temp in ((0, state_0, 5.0), (1, state_1, 15.0)):
+        for fid, values in state.items():
+            _set_block_double(ds, step=step, level=0, field=fid, block=block, values=values)
+        _set_block_double(
+            ds,
+            step=step,
+            level=0,
+            field=10,
+            block=block,
+            values=np.array([[[temp]]], dtype=np.float64),
+        )
+
+    pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=ds)
+    flux = pipe.flux_surface_integral(
+        1,
+        momentum=(2, 3, 4),
+        energy=5,
+        passive_scalar=6,
+        magnetic_field=(7, 8, 9),
+        radius=0.5,
+        temperature=10,
+        temperature_bins=[0.0, 10.0, 20.0],
+        bulk_profiles=True,
+        reduce_fan_in=2,
+    )
+    pipe.run()
+
+    raw = rt.get_task_chunk_array(
+        step=step,
+        level=0,
+        field=flux.field,
+        shape=(2, 2, 10),
+        dtype=np.float64,
+        dataset=ds,
+        block=0,
+    )
+    means = _bulk_profiles(raw[..., 4:], np.array([0.0, 10.0, 20.0]))
+    assert means["all"]["area_cm2"] == pytest.approx(2.0)
+    assert means["all"]["radial_velocity_area_weighted_kms"] == pytest.approx(2.0e-5)
+    assert means["all"]["temperature_area_weighted_K"] == pytest.approx(10.0)
+    assert means["outward"]["area_cm2"] == pytest.approx(1.0)
+    assert means["outward"]["radial_velocity_area_weighted_kms"] == pytest.approx(4.0e-5)
+    assert means["outward"]["temperature_area_weighted_K"] == pytest.approx(15.0)
+    assert means["outward"]["by_temperature"][0]["area_cm2"] == 0.0
+    assert means["outward"]["by_temperature"][0]["radial_velocity_area_weighted_kms"] is None
 
 
 def test_flux_surface_integral_runtime_amr_covered_cells_are_excluded() -> None:

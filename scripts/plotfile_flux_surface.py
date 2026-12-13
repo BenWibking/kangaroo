@@ -255,13 +255,23 @@ def _flux_rows_and_derived(
 
 def _bulk_profiles(moments: np.ndarray, edges: np.ndarray) -> dict:
     """Normalize reduced moments, not per-block or per-bin means."""
+    moments = np.asarray(moments, dtype=np.float64)
+    edges = _finite_temperature_bins(edges)
+    expected_shape = (2, len(edges) - 1, 6)
+    if moments.shape != expected_shape:
+        raise ValueError(
+            f"bulk profile moments must have shape {expected_shape}, got {moments.shape}"
+        )
+
     def summarize(m: np.ndarray) -> dict:
-        area, rho_area, rho_vr_area, rho_T_area = map(float, m)
+        area, rho_area, rho_vr_area, rho_T_area, vr_area, T_area = map(float, m)
         return {
             "area_cm2": area,
             "density_area_g_cm3": rho_area / area if area else None,
             "radial_velocity_density_weighted_kms": rho_vr_area / rho_area / 1e5 if rho_area else None,
             "temperature_density_weighted_K": rho_T_area / rho_area if rho_area else None,
+            "radial_velocity_area_weighted_kms": vr_area / area / 1e5 if area else None,
+            "temperature_area_weighted_K": T_area / area if area else None,
         }
 
     return {
@@ -269,7 +279,7 @@ def _bulk_profiles(moments: np.ndarray, edges: np.ndarray) -> dict:
             **summarize(moments[g].sum(axis=0)),
             "by_temperature": [
                 {"temperature_min": float(lo), "temperature_max": float(hi), **summarize(m)}
-                for lo, hi, m in zip(edges[:-1], edges[1:], moments[g])
+                for lo, hi, m in zip(edges[:-1], edges[1:], moments[g], strict=True)
             ],
         }
         for g, group in enumerate(("all", "outward"))
@@ -507,7 +517,7 @@ def main() -> int:
             dataset=ds,
         )
         values = values.reshape(
-            (len(radii), 2, len(temperature_bins) - 1, 8 if a.bulk_profiles else 4)
+            (len(radii), 2, len(temperature_bins) - 1, 10 if a.bulk_profiles else 4)
             if temperature_bins is not None
             else (len(radii), 2, 4)
         )

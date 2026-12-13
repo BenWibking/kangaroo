@@ -229,6 +229,32 @@ The curve is `result.hi_mass_flux_g_s` in Python, ordered like `result.heights`.
 In JSON, each `fluxes_by_height` row adds a `hi_mass_flux_g_s` scalar. A
 single-height run also has a top-level scalar.
 
+### Spherical bulk profiles on the flux surfaces
+
+Pass `bulk_profiles=True` on `flux_surface_integral` (with `temperature` and
+`temperature_bins`), or use `--bulk-profiles` with `--temperature-bins` in the
+plotfile script:
+
+```bash
+pixi run -e pixi-hpx python scripts/plotfile_flux_surface.py /path/to/plt0840000 \
+  --rmin-kpc 0.1 --rmax-kpc 50 --nbins 50 \
+  --temperature-bins 0 20000 1e9 --bulk-profiles \
+  --output-json spherical_flux_bulk_plt0840000.json
+```
+
+Each `fluxes_by_radius` entry retains the usual four signed fluxes and adds
+`bulk_profiles.all` and `bulk_profiles.outward` (strictly positive radial
+velocity). Each has a total across the selected temperatures and a
+`by_temperature` array ordered by the supplied edges. For the example, the
+second bin is 20,000–1e9 K. Density is `∫ρ dA / ∫dA`; density-weighted
+(mass-weighted) radial velocity and temperature are `∫ρ v_r dA / ∫ρ dA` and
+`∫ρ T dA / ∫ρ dA`; area-weighted (thin-shell volume-weighted, since `dV = dA dr`)
+radial velocity and temperature are `∫v_r dA / ∫dA` and `∫T dA / ∫dA`. These are
+means over the selected spherical surface area, not finite-thickness
+volume-shell or mass-flux-weighted means. `area_cm2` lets you track covering
+fraction. Empty selections have zero area and null means. Without
+`--bulk-profiles` the flux result layout is unchanged.
+
 ### Edge-on H I column density
 
 On a compute node, run the H I projection directly in `pixi-hpx`:
@@ -405,24 +431,3 @@ In distributed runs, each locality writes its own trace file (for example
   - compatibility and low-level Python API: `analysis/`
   - runtime/bindings: `cpp/`
 - Additional design context: `PLAN.md` and `TRACKED_GAPS.md`.
-
-### Spherical bulk profiles on the flux surfaces
-
-In the same Kangaroo runtime environment as your flux run (rebuild/install the native extension after updating), run:
-
-```bash
-python scripts/plotfile_flux_surface.py /path/to/plt0840000 \
-  --rmin-kpc 0.1 --rmax-kpc 50 --nbins 50 \
-  --temperature-bins 0 20000 1e9 --bulk-profiles \
-  --output-json spherical_flux_bulk_plt0840000.json
-```
-
-Each `fluxes_by_radius` entry retains the usual four signed fluxes and adds
-`bulk_profiles.all` and `bulk_profiles.outward` (strictly positive radial
-velocity). Each has a total across the selected temperatures and a
-`by_temperature` array ordered by the supplied edges. For the example, the
-second bin is 20,000–1e9 K. Density is `∫ρ dA / ∫dA`; radial velocity and
-temperature are `∫ρ v_r dA / ∫ρ dA` and `∫ρ T dA / ∫ρ dA`. These are means
-over the selected surface area, not volume-shell or mass-flux-weighted means.
-`area_cm2` lets you track covering fraction. Empty selections have zero area
-and null means. Without `--bulk-profiles` the flux result layout is unchanged.

@@ -934,7 +934,7 @@ class FluxSurfaceIntegral:
         self.temperature = None if temperature is None else int(temperature)
         self.temperature_bins = self._coerce_temperature_bins(temperature_bins)
         self.bulk_profiles = bulk_profiles
-        if bulk_profiles and temperature_bins is None:
+        if bulk_profiles and (self.temperature is None or self.temperature_bins is None):
             raise ValueError("bulk_profiles requires temperature and temperature_bins")
         self.out_name = out_name
         self.gamma = float(gamma)
@@ -1022,7 +1022,7 @@ class FluxSurfaceIntegral:
         out_shape_parts.append(2)
         if num_temperature_bins > 1:
             out_shape_parts.append(num_temperature_bins)
-        out_shape_parts.append(8 if self.bulk_profiles else 4)
+        out_shape_parts.append(10 if self.bulk_profiles else 4)
         out_shape = tuple(out_shape_parts)
         radii2 = [radius * radius for radius in self.radii]
         radius_intersects = [False] * len(self.radii)
