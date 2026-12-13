@@ -72,6 +72,15 @@ def test_batch_uses_vendored_hpx(checkout: Path, script: str) -> None:
     assert "hpx.stacks.use_guard_pages=0" in captured["hpx_args"]
 
 
+@pytest.mark.parametrize("script", [p.name for p in BATCH_SCRIPTS if p.name.endswith("_flux.submit")])
+def test_flux_batch_uses_quokka_phase_edges(checkout: Path, script: str) -> None:
+    result = run_batch(checkout, script)
+    assert result.returncode == 0, result.stderr
+    args = json.loads((checkout / "capture.json").read_text())["args"]
+    edges = args[args.index("--temperature-bins") + 1]
+    assert list(map(float, edges.split(","))) == [0, 930, 3775, 7068, 2e4, 5e5, 1e9]
+
+
 @pytest.mark.parametrize("script", ["make_cylindrical_flux.submit", "make_cylindrical_radial_flux.submit"])
 def test_batch_enables_hi_mass_flux_only_for_height_scan(checkout: Path, script: str) -> None:
     for setting in ("0", "1"):
