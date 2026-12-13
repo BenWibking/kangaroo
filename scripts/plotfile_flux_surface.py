@@ -253,6 +253,29 @@ def _flux_rows_and_derived(
     return flux_rows, derived
 
 
+def _bulk_profiles(moments: np.ndarray, edges: np.ndarray) -> dict:
+    """Normalize reduced moments, not per-block or per-bin means."""
+    def summarize(m: np.ndarray) -> dict:
+        area, rho_area, rho_vr_area, rho_T_area = map(float, m)
+        return {
+            "area_cm2": area,
+            "density_area_g_cm3": rho_area / area if area else None,
+            "radial_velocity_density_weighted_kms": rho_vr_area / rho_area / 1e5 if rho_area else None,
+            "temperature_density_weighted_K": rho_T_area / rho_area if rho_area else None,
+        }
+
+    return {
+        group: {
+            **summarize(moments[g].sum(axis=0)),
+            "by_temperature": [
+                {"temperature_min": float(lo), "temperature_max": float(hi), **summarize(m)}
+                for lo, hi, m in zip(edges[:-1], edges[1:], moments[g])
+            ],
+        }
+        for g, group in enumerate(("all", "outward"))
+    }
+
+
 def _bounds_1d(lo: int, hi: int, x0: float, dx: float, origin: int) -> tuple[float, float]:
     return x0 + (lo - origin) * dx, x0 + (hi + 1 - origin) * dx
 
@@ -355,6 +378,7 @@ def main() -> int:
     p.add_argument("--bx")
     p.add_argument("--by")
     p.add_argument("--bz")
+    p.add_argument("--bulk-profiles", action="store_true", help="Measure surface mean density, radial velocity and temperature; requires --temperature-bins.")
     p.add_argument("--temperature")
     p.add_argument(
         "--temperature-bins",
@@ -370,6 +394,8 @@ def main() -> int:
     p.add_argument("--progress", action="store_true", help="Show Kangaroo task progress.")
     a, u = p.parse_known_args()
 
+    if a.bulk_profiles and a.temperature_bins is None:
+        p.error("--bulk-profiles requires --temperature-bins (use 0 2e4 1e9 for cool/hot)")
     rt = Runtime.from_parsed_args(a, unknown_args=u)
 
     def _run() -> int:
@@ -466,6 +492,7 @@ def main() -> int:
             ),
             temperature_bins=temperature_bins,
             gamma=float(a.gamma),
+            bulk_profiles=a.bulk_profiles,
             out="flux_surface_integral",
         )
         pipe.run(progress_bar=bool(a.progress))
@@ -480,13 +507,13 @@ def main() -> int:
             dataset=ds,
         )
         values = values.reshape(
-            (len(radii), 2, len(temperature_bins) - 1, 4)
+            (len(radii), 2, len(temperature_bins) - 1, 8 if a.bulk_profiles else 4)
             if temperature_bins is not None
             else (len(radii), 2, 4)
         )
         flux_rows, derived = _flux_rows_and_derived(
             radii,
-            values,
+            values[..., :4],
             pc_cm=pc_cm,
             temperature_bins=temperature_bins,
         )
@@ -514,6 +541,9 @@ def main() -> int:
             ),
             "fluxes_by_radius": flux_rows,
         }
+        if a.bulk_profiles:
+            for row, moments in zip(flux_rows, values[..., 4:]):
+                row["bulk_profiles"] = _bulk_profiles(moments, temperature_bins)
         result["derived"] = derived
 
         print(json.dumps(result, indent=2, sort_keys=True))

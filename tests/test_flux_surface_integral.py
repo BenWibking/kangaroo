@@ -1310,7 +1310,8 @@ def test_flux_surface_integral_runtime_outputs_negative_and_positive_bins() -> N
     assert np.allclose(raw.sum(axis=0), np.zeros(4))
 
 
-def test_flux_surface_integral_runtime_outputs_temperature_bins() -> None:
+@pytest.mark.parametrize("bulk", [False, True])
+def test_flux_surface_integral_runtime_outputs_temperature_bins(bulk) -> None:
     rt = Runtime()
     step = 10
     levels = [
@@ -1361,6 +1362,7 @@ def test_flux_surface_integral_runtime_outputs_temperature_bins() -> None:
         magnetic_field=(7, 8, 9),
         radius=0.5,
         temperature=10,
+        bulk_profiles=bulk,
         temperature_bins=[0.0, 10.0, 20.0],
         reduce_fan_in=2,
     )
@@ -1370,12 +1372,22 @@ def test_flux_surface_integral_runtime_outputs_temperature_bins() -> None:
         step=step,
         level=0,
         field=flux.field,
-        shape=(2, 2, 4),
+        shape=(2, 2, 8 if bulk else 4),
         dtype=np.float64,
         dataset=ds,
         block=0,
     )
 
+    if bulk:
+        from scripts.plotfile_flux_surface import _bulk_profiles
+        means = _bulk_profiles(raw[..., 4:], np.array([0., 10., 20.]))
+        assert np.allclose(raw[0, :, 4:], [[1, 2, -6, 10], [1, 2, 6, 30]])
+        assert means["all"]["temperature_density_weighted_K"] == 10
+        assert means["all"]["radial_velocity_density_weighted_kms"] == 0
+        assert means["outward"]["density_area_g_cm3"] == 2
+        assert means["outward"]["radial_velocity_density_weighted_kms"] == pytest.approx(3e-5)
+        assert means["outward"]["by_temperature"][0]["density_area_g_cm3"] is None
+        raw = raw[..., :4]
     assert np.allclose(raw[0, 0], np.array([-6.0, -87.0, -87.0, -15.0]))
     assert np.allclose(raw[0, 1], np.zeros(4))
     assert np.allclose(raw[1, 0], np.zeros(4))

@@ -920,6 +920,7 @@ class FluxSurfaceIntegral:
         radius: float | Sequence[float],
         temperature: int | None = None,
         temperature_bins: Sequence[float] | None = None,
+        bulk_profiles: bool = False,
         out_name: str = "flux_surface_integral",
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: Optional[int] = None,
@@ -932,6 +933,9 @@ class FluxSurfaceIntegral:
         self.radii = self._coerce_radii(radius)
         self.temperature = None if temperature is None else int(temperature)
         self.temperature_bins = self._coerce_temperature_bins(temperature_bins)
+        self.bulk_profiles = bulk_profiles
+        if bulk_profiles and temperature_bins is None:
+            raise ValueError("bulk_profiles requires temperature and temperature_bins")
         self.out_name = out_name
         self.gamma = float(gamma)
         self.reduce_fan_in = reduce_fan_in
@@ -1018,7 +1022,7 @@ class FluxSurfaceIntegral:
         out_shape_parts.append(2)
         if num_temperature_bins > 1:
             out_shape_parts.append(num_temperature_bins)
-        out_shape_parts.append(4)
+        out_shape_parts.append(8 if self.bulk_profiles else 4)
         out_shape = tuple(out_shape_parts)
         radii2 = [radius * radius for radius in self.radii]
         radius_intersects = [False] * len(self.radii)
@@ -1053,7 +1057,7 @@ class FluxSurfaceIntegral:
                 active_radii = [self.radii[radius_idx] for radius_idx in active_radius_indices]
                 accumulate_stage.map_blocks(
                     name=f"flux_surface_integral_b{block}",
-                    kernel="flux_surface_integral_accumulate",
+                    kernel="flux_surface_bulk_accumulate" if self.bulk_profiles else "flux_surface_integral_accumulate",
                     domain=dom,
                     inputs=[FieldRef(fid) for fid in input_fields],
                     outputs=[_fixed_f64_shape(flux_field, out_shape)],

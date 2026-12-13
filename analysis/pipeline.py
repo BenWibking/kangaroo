@@ -1190,6 +1190,7 @@ class Pipeline:
         magnetic_field: tuple[int | FieldHandle, int | FieldHandle, int | FieldHandle],
         radius: float | Sequence[float],
         temperature: int | FieldHandle | None = None,
+        bulk_profiles: bool = False,
         temperature_bins: Sequence[float] | None = None,
         out: str | None = None,
         gamma: float = 5.0 / 3.0,
@@ -1211,6 +1212,7 @@ class Pipeline:
                 None if temperature is None else self._as_field_id(temperature)
             ),
             temperature_bins=temperature_bins,
+            bulk_profiles=bulk_profiles,
             out_name=out_name,
             gamma=gamma,
             reduce_fan_in=reduce_fan_in,
@@ -1222,6 +1224,9 @@ class Pipeline:
             FieldHandle(self, out_field, out_name),
             radii=op.radii,
             temperature_bins=op.temperature_bins,
+            components=tuple(name for sign, group in (("negative", "all"), ("positive", "outward"))
+                for name in ([f"{c}_sphere_{sign}" for c in ("mass_flux", "hydro_energy_flux", "mhd_energy_flux", "passive_scalar_flux")]
+                + ([f"{c}_{group}" for c in ("area", "rho_area", "rho_vr_area", "rho_T_area")] if bulk_profiles else []))),
         )
 
     def cylindrical_flux_surface_integral(
