@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
@@ -180,15 +180,15 @@ def test_flux_surface_integral_lowering_wires_accumulate_reduce_and_covered_boxe
     assert accum_stages[0].after == []
 
     accum = [tmpl for tmpl in templates if tmpl.kernel == "flux_surface_integral_accumulate"]
-    assert len(accum) == 3
+    assert len(accum) == 2
     assert accum_stages[0].templates == accum
     assert all(len(tmpl.inputs) == 9 for tmpl in accum)
     assert all(_output_bytes(tmpl) == 64 for tmpl in accum)
 
     coarse = [tmpl for tmpl in accum if tmpl.domain.level == 0]
     fine = [tmpl for tmpl in accum if tmpl.domain.level == 1]
-    assert coarse
-    assert fine
+    assert [tmpl.domain.blocks for tmpl in coarse] == [[0, 1]]
+    assert [tmpl.domain.blocks for tmpl in fine] == [[0]]
     assert ((0, 0, 0), (0, 1, 1)) in coarse[0].params.covered_boxes
     assert fine[0].params.covered_boxes == ()
 
@@ -570,6 +570,38 @@ def test_flux_surface_integral_lowering_uses_per_block_radius_subsets() -> None:
     assert by_block[1].params.radius_indices == (1,)
     assert all(tmpl.params.num_radii == 2 for tmpl in accum)
     assert all(_output_bytes(tmpl) == 128 for tmpl in accum)
+
+
+def test_flux_surface_integral_lowering_batches_matching_radius_indices() -> None:
+    rt = _FakeRuntime()
+    near = [_Box((0, y, 0), (0, y, 0)) for y in range(65)]
+    far = [_Box((3, y, 0), (3, y, 0)) for y in range(2)]
+    missed = _Box((8, 0, 0), (8, 0, 0))
+    geom = _Geom(dx=(1.0, 0.01, 1.0), x0=(0.0, 0.0, 0.0), index_origin=(0, 0, 0))
+    level = _Level(geom=geom, boxes=[near[0], far[0], *near[1:], far[1], missed])
+    runmeta = _RunMeta(steps=[_Step(step=0, levels=[level])])
+    pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=_FakeDataset(rt))
+
+    pipe.flux_surface_integral(
+        1, momentum=(2, 3, 4), energy=5, passive_scalar=6,
+        magnetic_field=(7, 8, 9), radius=[3.5, 0.75, 0.9],
+    )
+    plan = pipe.plan()
+    stage = next(stage for stage in plan.stages if stage.name == "flux_surface_integral")
+    assert [(tmpl.params.radius_indices, tmpl.domain.blocks) for tmpl in stage.templates] == [
+        ((1, 2), [0, *range(2, 65)]),
+        ((1, 2), [65]),
+        ((0,), [1, 66]),
+    ]
+    assert [tmpl.params.radii for tmpl in stage.templates] == [(0.75, 0.9), (0.75, 0.9), (3.5,)]
+    assert all(tmpl.params.num_radii == 3 for tmpl in stage.templates)
+
+    first_reduce = next(
+        tmpl for child in plan.stages if stage in child.after
+        for tmpl in child.templates if tmpl.kernel == "uniform_slice_reduce"
+    )
+    # Grouping must not change the reduction order or include the missed block.
+    assert first_reduce.graph_reduce.input_blocks == tuple(range(67))
 
 
 def test_flux_surface_integral_lowering_normalizes_single_nonzero_block() -> None:
@@ -1311,7 +1343,9 @@ def test_flux_surface_integral_runtime_outputs_negative_and_positive_bins() -> N
 
 
 @pytest.mark.parametrize("bulk", [False, True])
-def test_flux_surface_integral_runtime_outputs_temperature_bins(bulk) -> None:
+@pytest.mark.parametrize("executor_mode", ["eager", "streaming"])
+def test_flux_surface_integral_runtime_outputs_temperature_bins(bulk, executor_mode, monkeypatch) -> None:
+    monkeypatch.setenv("KANGAROO_EXECUTOR_MODE", executor_mode)
     rt = Runtime()
     step = 10
     levels = [
@@ -1367,6 +1401,19 @@ def test_flux_surface_integral_runtime_outputs_temperature_bins(bulk) -> None:
         reduce_fan_in=2,
     )
     result = flux.compute()
+    stage = next(stage for stage in pipe.plan().stages if stage.name == "flux_surface_integral")
+    (grouped,) = stage.templates
+    assert grouped.domain.blocks == [0, 1]
+    # Recreate the previous one-template-per-block plan without changing the
+    # reduction tree, then check both the signed fluxes and normalized profiles.
+    stage.templates = [
+        replace(grouped, name=f"unbatched_{block}", domain=replace(grouped.domain, blocks=[block]))
+        for block in grouped.domain.blocks
+    ]
+    unbatched = flux.compute()
+    np.testing.assert_array_equal(result.values, unbatched.values)
+    assert result.bulk_profiles == unbatched.bulk_profiles
+
     values = result.values
     assert values.shape == (2, 2, 4)
     assert values.dtype == np.float64
