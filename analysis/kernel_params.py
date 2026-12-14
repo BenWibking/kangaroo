@@ -92,6 +92,8 @@ class UniformProjectionParams:
     accumulator_id: int = -1
     expression: str = ""
     variables: tuple[str, ...] = ()
+    shell: RadialShell | None = None
+    excluded_cylinder: ExcludedCylinder | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,13 @@ class RadialShell:
 
 
 @dataclass(frozen=True)
+class ExcludedCylinder:
+    radius: float
+    half_height: float
+    center: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class Histogram1DParams:
     range: tuple[float, float] = (0.0, 1.0)
     bins: int = 1
@@ -146,6 +155,7 @@ class Histogram2DParams:
     covered_boxes: CoveredBoxes = ()
     log_bins: bool = False
     shell: RadialShell | None = None
+    excluded_cylinder: ExcludedCylinder | None = None
 
 
 @dataclass(frozen=True)

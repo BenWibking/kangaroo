@@ -128,12 +128,23 @@ table UniformProjectionParams {
   accumulator_id:int = -1;
   expression:string;
   variables:[string];
+  shell:RadialShell;
+  excluded_cylinder:ExcludedCylinder;
 }
 table FieldExprParams { expression:string; variables:[string]; }
 table UniformSliceParams { axis:int = 2; coord:double; rect:[double]; resolution:[int]; }
 table RadialShell { r_min:double; r_max:double; center:[double]; }
 table Histogram1DParams { bounds:[double]; bins:int = 1; shell:RadialShell; }
-table Histogram2DParams { x_range:[double]; y_range:[double]; bins:[int]; weight_mode:string; log_bins:bool; shell:RadialShell; }
+table ExcludedCylinder { radius:double; half_height:double; center:[double]; }
+table Histogram2DParams {
+  x_range:[double];
+  y_range:[double];
+  bins:[int];
+  weight_mode:string;
+  log_bins:bool;
+  shell:RadialShell;
+  excluded_cylinder:ExcludedCylinder;
+}
 table ParticleFieldParams { particle_type:string; field_name:string; }
 table ParticleCicGridParams {
   particle_type:string;

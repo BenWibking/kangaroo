@@ -41,6 +41,14 @@ std::optional<RadialShell> decode_shell(const std::unique_ptr<fb::RadialShellT> 
                      copy_array<double, 3>(p->center, "radial shell center")};
 }
 
+std::optional<ExcludedCylinder> decode_excluded_cylinder(
+    const std::unique_ptr<fb::ExcludedCylinderT> &p) {
+  if (!p)
+    return std::nullopt;
+  return ExcludedCylinder{p->radius, p->half_height,
+                          copy_array<double, 3>(p->center, "excluded cylinder center")};
+}
+
 ExecPlane decode_plane(fb::ExecPlane plane) {
   switch (plane) {
   case fb::ExecPlane::Chunk:
@@ -264,6 +272,8 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
   case fb::KernelParams::UniformProjectionParams: {
     const auto &p = *input.AsUniformProjectionParams();
     UniformProjectionParams out;
+    out.shell = decode_shell(p.shell);
+    out.excluded_cylinder = decode_excluded_cylinder(p.excluded_cylinder);
     out.axis = p.axis;
     out.axis_bounds =
         copy_array<double, 2>(p.axis_bounds, "projection axis bounds");
@@ -314,6 +324,7 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
     const auto &p = *input.AsHistogram2DParams();
     Histogram2DParams out;
     out.shell = decode_shell(p.shell);
+    out.excluded_cylinder = decode_excluded_cylinder(p.excluded_cylinder);
     out.x_range = copy_array<double, 2>(p.x_range, "histogram x range");
     out.y_range = copy_array<double, 2>(p.y_range, "histogram y range");
     out.bins = copy_array<int32_t, 2>(p.bins, "histogram bins");

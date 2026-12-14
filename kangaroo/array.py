@@ -657,16 +657,18 @@ class Array(LazyValue):
         range: tuple[tuple[float, float], tuple[float, float]],
         weights: "Array | None" = None,
         radial_range: tuple[float, float] | None = None,
+        exclude_cylinder: tuple[float, float] | None = None,
         center: tuple[float, float, float] | None = None,
     ) -> "Histogram2D":
         """Build a lazy two-dimensional histogram reduction.
 
         For AMR fields, ``radial_range=(r_min, r_max)`` selects cell centers
-        strictly between the two spherical radii about ``center`` (default:
-        the coordinate origin). Use dataset length units for both.
+        strictly between the spherical radii. ``exclude_cylinder=(radius,
+        half_height)`` drops cell centers inside or on a z-aligned cylinder.
+        Both use ``center`` (default: origin) and dataset length units.
         """
 
-        if radial_range is not None:
+        if radial_range is not None or exclude_cylinder is not None:
             self._require_unbounded_amr("histogram2d")
         self._require_array(other)
         if weights is not None:
@@ -679,6 +681,7 @@ class Array(LazyValue):
             bins=bins,
             weights=None if weights is None else weights._field_handle,
             radial_range=radial_range,
+            exclude_cylinder=exclude_cylinder,
             center=center,
             domain=self._expression_domain(),
             reduce_fan_in=config.get("reduction.fan_in"),

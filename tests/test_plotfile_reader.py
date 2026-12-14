@@ -173,8 +173,10 @@ def test_read_fab_crops_stored_ghost_cells(tmp_path) -> None:
     assert -1.0e30 not in values
 
 
-@pytest.mark.parametrize(("restrict_radius", "ejecta"), [(False, False), (True, False), (True, True)])
-def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path, restrict_radius: bool, ejecta: bool) -> None:
+@pytest.mark.parametrize(("restrict_radius", "ejecta", "exclude_disk"), [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+])
+def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path, restrict_radius, ejecta, exclude_disk) -> None:
     import numpy as np
 
     from scripts.plotfile_flux_surface import MSUN_G
@@ -185,24 +187,32 @@ def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path, restrict_ra
     # The two blocks are offset by two cells along x. Use rho for both axes
     # in this synthetic plotfile to check loading, weighting and output units.
     density = np.r_[values, np.asarray(values) - 2.0]
-    shell_args = []
+    selection_args = []
+    kpc = 3.0856775814913673e21
     if restrict_radius:
-        # Fixture lengths are in cm. The eight nearest cell centers around
-        # (2, 1, 1) are sqrt(3)/2 cm away, straddling the two blocks.
-        kpc = 3.0856775814913673e21
-        shell_args = ["--radial-range-kpc", str(0.8 / kpc), str(0.9 / kpc),
-                      "--center-kpc", str(2 / kpc), str(1 / kpc), str(1 / kpc)]
-        density = np.array([1 + i + 10*j + 100*k for i in (1, 2) for j in (0, 1) for k in (0, 1)])
+        # Fixture lengths are in cm. The shell straddles both AMR blocks.
+        outer = 1.7 if exclude_disk else 0.9
+        selection_args = ["--radial-range-kpc", str(0.8 / kpc), str(outer / kpc),
+                          "--center-kpc", str(2 / kpc), str(1 / kpc), str(1 / kpc)]
+        i, j, k = np.indices((4, 4, 4))
+        cylindrical_radius = np.hypot(i + 0.5 - 2, j + 0.5 - 1)
+        z = k + 0.5 - 1
+        radius = np.hypot(cylindrical_radius, z)
+        keep = (0.8 < radius) & (radius < outer)
+        if exclude_disk:
+            selection_args += ["--exclude-cylinder-kpc", str(1 / kpc), str(0.5 / kpc)]
+            keep &= (cylindrical_radius > 1) | (np.abs(z) > 0.5)
+        density = (1 + i + 10*j + 100*k)[keep]
     directory = tmp_path / "results/demo/plt/temperature_density"
     directory.mkdir(parents=True)
-    stem = "temperature_density_ejecta" if ejecta else "temperature_density"
-    output = directory / f"{stem}_histogram.json"
     env = dict(os.environ, KANGAROO_EXECUTOR_MODE="streaming", KANGAROO_EVENT_LOG="",
                KANGAROO_REPO_ROOT=str(repo), MPLBACKEND="Agg")
+    stem = "temperature_density_ejecta" if ejecta else "temperature_density"
+    output = directory / f"{stem}_histogram.json"
     result = subprocess.run(
         [sys.executable, str(repo / "scripts/plotfile_temperature_density.py"), str(plotfile),
          "--density-range", "1", "1000", "--temperature-range", "1", "1000",
-         "--temperature", "rho", "--bins", "3", "4", *shell_args,
+         "--temperature", "rho", "--bins", "3", "4", *selection_args,
          *(["--ejecta-density", "scalar_0"] if ejecta else [])],
         cwd=directory,
         env=env, capture_output=True, text=True, timeout=30,
@@ -210,6 +220,10 @@ def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path, restrict_ra
     assert result.returncode == 0, result.stderr
     payload = json.loads(output.read_text())
     assert payload["weight_density_field"] == ("scalar_0" if ejecta else "rho")
+    if exclude_disk:
+        assert payload["exclude_cylinder_kpc"] == [1 / kpc, 0.5 / kpc]
+    else:
+        assert "exclude_cylinder_kpc" not in payload
     mass = density * (0.001 if ejecta else 1.0) / MSUN_G
     expected, _, _ = np.histogram2d(
         density, density, bins=(payload["density_edges"], payload["temperature_edges"]),

@@ -156,6 +156,26 @@ def test_histogram_rejects_invalid_shell_before_submission(tmp_path: Path, optio
     assert "--radial-range-kpc" in result.stderr
 
 
+def test_histogram_cylinder_exclusion_submission(tmp_path: Path) -> None:
+    result = run_kangaroo(
+        "histogram", str(tmp_path), "--density-range", "1", "10",
+        "--temperature-range", "1", "10", "--exclude-cylinder-kpc", "25", "0.25",
+        "--center-kpc", "0", "0", "1", "--dry-run",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--exclude-cylinder-kpc 25 0.25 --center-kpc 0 0 1" in result.stdout
+
+
+@pytest.mark.parametrize("radius,half_height", [("0", "0.25"), ("25", "-1"), ("25", "nan")])
+def test_histogram_rejects_invalid_cylinder(tmp_path: Path, radius: str, half_height: str) -> None:
+    result = run_kangaroo(
+        "histogram", str(tmp_path), "--density-range", "1", "10",
+        "--temperature-range", "1", "10", "--exclude-cylinder-kpc", radius, half_height, "--dry-run",
+    )
+    assert result.returncode == 2
+    assert "--exclude-cylinder-kpc" in result.stderr
+
+
 def test_submission_preserves_spack_selection(tmp_path: Path) -> None:
     plotfile = tmp_path / "plt000100"
     plotfile.mkdir()

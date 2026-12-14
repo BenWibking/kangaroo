@@ -1,5 +1,6 @@
 #include "default_kernel_families.hpp"
 
+#include "amr_sampling_support.hpp"
 #include "kernel_buffer_support.hpp"
 #include "kernel_expression_support.hpp"
 #include "kernel_param_support.hpp"
@@ -8,6 +9,7 @@
 
 #include "kangaroo/runtime.hpp"
 
+#include <cmath>
 #include <iostream>
 #include <mutex>
 #include <unordered_map>
@@ -312,6 +314,23 @@ void register_grid_kernels(KernelRegistry &registry) {
           const auto &vp = v[cell[v_axis]];
           if (oa <= 0 || up.widths.empty() || vp.widths.empty()) continue;
           const double value = read_value(i, j, k);
+          if (value == 0.0) continue;
+          if (params.shell || params.excluded_cylinder) {
+            const double x = cell_center(level.geom, 0, lo[0] + i);
+            const double y = cell_center(level.geom, 1, lo[1] + j);
+            const double z = cell_center(level.geom, 2, lo[2] + k);
+            if (params.excluded_cylinder) {
+              const auto &disk = *params.excluded_cylinder;
+              if (std::abs(z - disk.center[2]) <= disk.half_height &&
+                  std::hypot(x - disk.center[0], y - disk.center[1]) <= disk.radius)
+                continue;
+            }
+            if (params.shell) {
+              const auto &shell = *params.shell;
+              const double r = std::hypot(x - shell.center[0], y - shell.center[1], z - shell.center[2]);
+              if (!(shell.r_min < r && r < shell.r_max)) continue;
+            }
+          }
           for (std::size_t jj = 0; jj < vp.widths.size(); ++jj) {
             if (vp.widths[jj] <= 0) continue;
             const auto row = (vp.first + jj) * out_nx;

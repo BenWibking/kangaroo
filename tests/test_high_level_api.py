@@ -595,6 +595,20 @@ def test_histograms_select_open_radial_shell_across_blocks() -> None:
     np.testing.assert_array_equal(weighted.counts, expected2d)
 
 
+@pytest.mark.parametrize("center_z", [0.5, 1.0])
+def test_histogram2d_excludes_cylinder_including_boundary(center_z: float) -> None:
+    image = _memory_amr_array()
+    hist = image.histogram2d(
+        image, bins=(16, 16), range=((0, 16), (0, 16)),
+        exclude_cylinder=(1.0, 0.5), center=(0.5, 0.5, center_z),
+    ).compute()
+
+    i, j, k = np.indices((4, 2, 2))
+    # Centers lie exactly at R=1 and (when center_z=1) at z=±0.5.
+    keep = (np.hypot(i, j) > 1) | (np.abs(k + 0.5 - center_z) > 0.5)
+    np.testing.assert_array_equal(hist.counts, np.diag(keep.ravel()))
+
+
 @pytest.mark.parametrize("bounds", [(-1, 1), (2, 1), (1, 1), (0, np.inf), (np.nan, 2)])
 def test_histogram_rejects_invalid_radial_range(bounds: tuple[float, float]) -> None:
     with pytest.raises(ValueError, match="radial_range"):
