@@ -138,7 +138,7 @@ class Histogram2DHandle:
 
 @dataclass(frozen=True)
 class FluxSurfaceIntegralHandle:
-    fluxes: FieldHandle
+    _packed: FieldHandle
     radii: tuple[float, ...] = ()
     temperature_bins: tuple[float, ...] | None = None
     components: tuple[str, ...] = (
@@ -154,11 +154,11 @@ class FluxSurfaceIntegralHandle:
 
     @property
     def field(self) -> int:
-        return self.fluxes.field
+        return self._packed.field
 
     @property
     def name(self) -> str | None:
-        return self.fluxes.name
+        return self._packed.name
 
     def compute(self) -> Any:
         """Execute and return a typed flux-surface result."""
@@ -166,7 +166,7 @@ class FluxSurfaceIntegralHandle:
         from kangaroo.results import FluxSurfaceIntegralResult
 
         return FluxSurfaceIntegralResult(
-            np.asarray(self.fluxes.compute()),
+            np.asarray(self._packed.compute()),
             self.radii,
             self.components,
             self.temperature_bins,
@@ -1224,36 +1224,6 @@ class Pipeline:
             FieldHandle(self, out_field, out_name),
             radii=op.radii,
             temperature_bins=op.temperature_bins,
-            components=tuple(
-                name
-                for sign, group in (("negative", "all"), ("positive", "outward"))
-                for name in (
-                    [
-                        f"{c}_sphere_{sign}"
-                        for c in (
-                            "mass_flux",
-                            "hydro_energy_flux",
-                            "mhd_energy_flux",
-                            "passive_scalar_flux",
-                        )
-                    ]
-                    + (
-                        [
-                            f"{c}_{group}"
-                            for c in (
-                                "area",
-                                "rho_area",
-                                "rho_vr_area",
-                                "rho_T_area",
-                                "vr_area",
-                                "T_area",
-                            )
-                        ]
-                        if bulk_profiles
-                        else []
-                    )
-                )
-            ),
         )
 
     def cylindrical_flux_surface_integral(

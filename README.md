@@ -242,6 +242,18 @@ pixi run -e pixi-hpx python scripts/plotfile_flux_surface.py /path/to/plt0840000
   --output-json spherical_flux_bulk_plt0840000.json
 ```
 
+In Python, `result = flux.compute()` keeps the four signed fluxes in
+`result.values`. With `bulk_profiles=True`, `result.bulk_profiles[i]` is the
+same dictionary as `fluxes_by_radius[i]["bulk_profiles"]` in JSON, in
+`result.radii` order. Use index `0` for a single radius. Without profiles,
+`result.bulk_profiles` is `None`.
+
+```python
+for radius, profile in zip(result.radii, result.bulk_profiles, strict=True):
+    outflow = profile["outward"]
+    print(radius, outflow["radial_velocity_density_weighted_kms"])
+```
+
 Each `fluxes_by_radius` entry retains the usual four signed fluxes and adds
 `bulk_profiles.all` and `bulk_profiles.outward` (strictly positive radial
 velocity). Each has a total across the selected temperatures and a

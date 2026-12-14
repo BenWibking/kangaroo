@@ -6,8 +6,8 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+from kangaroo.results import FluxSurfaceIntegralResult
 from scripts.plotfile_flux_surface import (
-    _bulk_profiles,
     _flux_rows_and_derived,
     _intersecting_validation_blocks,
     _parse_temperature_bins,
@@ -413,7 +413,11 @@ def test_bulk_profiles_normalizes_density_and_area_weighted_means() -> None:
         ],
         dtype=np.float64,
     )
-    out = _bulk_profiles(moments, edges)
+    packed = np.concatenate([np.zeros((2, 2, 4)), moments], axis=-1)
+    result = FluxSurfaceIntegralResult(packed, (1.0,), (), tuple(edges))
+    assert result.values.shape == (2, 2, 4)
+    assert result.bulk_profiles is not None
+    (out,) = json.loads(json.dumps(result.bulk_profiles, allow_nan=False))
     assert out["all"]["area_cm2"] == pytest.approx(4.0)
     assert out["all"]["density_area_g_cm3"] == pytest.approx(4.0)
     assert out["all"]["radial_velocity_density_weighted_kms"] == pytest.approx(92.0 / 16.0)
@@ -426,5 +430,5 @@ def test_bulk_profiles_normalizes_density_and_area_weighted_means() -> None:
     assert out["outward"]["radial_velocity_area_weighted_kms"] == pytest.approx(6.0)
     assert out["outward"]["temperature_area_weighted_K"] == pytest.approx(1.0e6)
 
-    with pytest.raises(ValueError, match="bulk profile moments must have shape"):
-        _bulk_profiles(moments[..., :4], edges)
+    with pytest.raises(ValueError, match="bulk profiles require temperature bins"):
+        FluxSurfaceIntegralResult(packed, (1.0,), ())

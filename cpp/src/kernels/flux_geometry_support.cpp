@@ -81,14 +81,6 @@ CellIndexRange cells_intersecting_axis_band(double band_lo, double band_hi,
 
 namespace {
 
-double plane_box_distance_tolerance(double x0, double x1, double y0,
-                                    double y1, double z0, double z1, double d) {
-  const double scale = std::abs(x0) + std::abs(x1) + std::abs(y0) +
-                       std::abs(y1) + std::abs(z0) + std::abs(z1) +
-                       std::abs(d) + 1.0;
-  return 1.0e-12 * scale;
-}
-
 struct FluxPoint {
   double x = 0.0;
   double y = 0.0;
@@ -117,8 +109,18 @@ void add_point_unique(std::array<FluxPoint, 16> &pts, int &npts, double x,
 double plane_box_section_area(double x0, double x1, double y0, double y1,
                               double z0, double z1, double nx, double ny,
                               double nz, double d) {
-  const double tol =
-      plane_box_distance_tolerance(x0, x1, y0, y1, z0, z1, d);
+  // Both cells must snap a shared face at the same distance. The tangent
+  // plane offset is the surface radius, independent of cell bounds and level.
+  const double tol = 1.0e-12 * std::abs(d);
+
+  // A tangent plane on a shared face belongs to the interior-side cell.
+  // Require a vertex strictly inside, using the same tolerance as clipping.
+  const double min_distance = nx * (nx >= 0.0 ? x0 : x1) +
+                              ny * (ny >= 0.0 ? y0 : y1) +
+                              nz * (nz >= 0.0 ? z0 : z1) - d;
+  if (min_distance >= -tol) {
+    return 0.0;
+  }
 
   const std::array<FluxPoint, 8> verts{
       FluxPoint{x0, y0, z0}, FluxPoint{x1, y0, z0}, FluxPoint{x0, y1, z0},
@@ -387,21 +389,8 @@ double cylindrical_section_area_in_intersecting_cell(double radius,
     return 0.0;
   }
 
-  const double nx = xc / rc;
-  const double ny = yc / rc;
-  const double tol =
-      plane_box_distance_tolerance(x0, x1, y0, y1, zlo, zhi, radius);
-  const double min_distance =
-      nx * (nx >= 0.0 ? x0 : x1) + ny * (ny >= 0.0 ? y0 : y1) - radius;
-  // A tangent plane on a shared face belongs to the interior-side cell.
-  // Require a vertex strictly inside, using the clipping routine's tolerance;
-  // an exterior cell touching the plane must not contribute the face again.
-  if (min_distance >= -tol) {
-    return 0.0;
-  }
-
-  return plane_box_section_area(x0, x1, y0, y1, zlo, zhi, nx, ny, 0.0,
-                                radius);
+  return plane_box_section_area(x0, x1, y0, y1, zlo, zhi, xc / rc, yc / rc,
+                                0.0, radius);
 }
 
 } // namespace kangaroo

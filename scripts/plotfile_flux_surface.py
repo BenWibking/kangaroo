@@ -19,6 +19,7 @@ if REPO_ROOT not in sys.path:
 from analysis import Runtime, run_console_main  # noqa: E402
 from analysis.dataset import open_dataset  # noqa: E402
 from analysis.pipeline import pipeline  # noqa: E402
+from kangaroo.results import FluxSurfaceIntegralResult  # noqa: E402
 
 
 COMPONENTS = (
@@ -253,39 +254,6 @@ def _flux_rows_and_derived(
     return flux_rows, derived
 
 
-def _bulk_profiles(moments: np.ndarray, edges: np.ndarray) -> dict:
-    """Normalize reduced moments, not per-block or per-bin means."""
-    moments = np.asarray(moments, dtype=np.float64)
-    edges = _finite_temperature_bins(edges)
-    expected_shape = (2, len(edges) - 1, 6)
-    if moments.shape != expected_shape:
-        raise ValueError(
-            f"bulk profile moments must have shape {expected_shape}, got {moments.shape}"
-        )
-
-    def summarize(m: np.ndarray) -> dict:
-        area, rho_area, rho_vr_area, rho_T_area, vr_area, T_area = map(float, m)
-        return {
-            "area_cm2": area,
-            "density_area_g_cm3": rho_area / area if area else None,
-            "radial_velocity_density_weighted_kms": rho_vr_area / rho_area / 1e5 if rho_area else None,
-            "temperature_density_weighted_K": rho_T_area / rho_area if rho_area else None,
-            "radial_velocity_area_weighted_kms": vr_area / area / 1e5 if area else None,
-            "temperature_area_weighted_K": T_area / area if area else None,
-        }
-
-    return {
-        group: {
-            **summarize(moments[g].sum(axis=0)),
-            "by_temperature": [
-                {"temperature_min": float(lo), "temperature_max": float(hi), **summarize(m)}
-                for lo, hi, m in zip(edges[:-1], edges[1:], moments[g], strict=True)
-            ],
-        }
-        for g, group in enumerate(("all", "outward"))
-    }
-
-
 def _bounds_1d(lo: int, hi: int, x0: float, dx: float, origin: int) -> tuple[float, float]:
     return x0 + (lo - origin) * dx, x0 + (hi + 1 - origin) * dx
 
@@ -516,14 +484,18 @@ def main() -> int:
             dtype=np.float64,
             dataset=ds,
         )
+        materialized = FluxSurfaceIntegralResult(
+            values, flux.radii, flux.components, flux.temperature_bins
+        )
+        values = materialized.values
         values = values.reshape(
-            (len(radii), 2, len(temperature_bins) - 1, 10 if a.bulk_profiles else 4)
+            (len(radii), 2, len(temperature_bins) - 1, 4)
             if temperature_bins is not None
             else (len(radii), 2, 4)
         )
         flux_rows, derived = _flux_rows_and_derived(
             radii,
-            values[..., :4],
+            values,
             pc_cm=pc_cm,
             temperature_bins=temperature_bins,
         )
@@ -551,9 +523,9 @@ def main() -> int:
             ),
             "fluxes_by_radius": flux_rows,
         }
-        if a.bulk_profiles:
-            for row, moments in zip(flux_rows, values[..., 4:]):
-                row["bulk_profiles"] = _bulk_profiles(moments, temperature_bins)
+        if materialized.bulk_profiles is not None:
+            for row, profile in zip(flux_rows, materialized.bulk_profiles, strict=True):
+                row["bulk_profiles"] = profile
         result["derived"] = derived
 
         print(json.dumps(result, indent=2, sort_keys=True))

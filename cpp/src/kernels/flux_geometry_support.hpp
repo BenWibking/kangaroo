@@ -32,6 +32,7 @@ CellIndexRange cells_intersecting_axis_band(double band_lo, double band_hi,
                                             double x0, double dx,
                                             int32_t index_origin,
                                             int32_t block_lo, int32_t block_hi);
+// For a coincident face, only the box on the n · x < d side owns the area.
 double plane_box_section_area(double x0, double x1, double y0, double y1,
                               double z0, double z1, double nx, double ny,
                               double nz, double d);

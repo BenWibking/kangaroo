@@ -393,6 +393,33 @@ def test_bounded_followup_uses_selected_level(operation: str) -> None:
         bounded.histogram(bins=4, range=(0, 32), radial_range=(1, 3))
 
 
+def test_spherical_bulk_profiles_single_radius_and_temperature_bin() -> None:
+    density = _memory_amr_array()
+    zero = density * 0.0
+    result = density.flux_surface_integral(
+        momentum=(zero, zero, zero),
+        energy=density,
+        passive_scalar=density,
+        magnetic_field=(zero, zero, zero),
+        radius=1.5,
+        temperature=zero + 15000.0,
+        temperature_bins=(0.0, 20000.0),
+        bulk_profiles=True,
+    ).compute()
+
+    assert result.values.shape == (2, 4)
+    assert result.bulk_profiles is not None
+    (profile,) = result.bulk_profiles
+    assert profile["all"]["temperature_area_weighted_K"] == pytest.approx(15000.0)
+    (bin_row,) = profile["all"]["by_temperature"]
+    assert bin_row["temperature_min"] == 0.0
+    assert bin_row["temperature_max"] == 20000.0
+    assert bin_row["temperature_density_weighted_K"] == pytest.approx(15000.0)
+    assert profile["outward"]["area_cm2"] == 0.0
+    assert profile["outward"]["temperature_density_weighted_K"] is None
+    assert profile["outward"]["by_temperature"][0]["temperature_area_weighted_K"] is None
+
+
 @pytest.mark.parametrize(
     "result_type",
     ("spherical-flux", "cylindrical-flux", "toomre-q"),
