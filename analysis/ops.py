@@ -27,6 +27,7 @@ from .hydrogen_eos import hi_mass_fraction_expression
 from .kernel_params import (
     AmrSubboxPackParams,
     CylindricalFluxParams,
+    CylindricalHistogramBins,
     ExcludedCylinder,
     FluxSurfaceParams,
     GradStencilParams,
@@ -2140,6 +2141,7 @@ class Histogram2D:
         weight_field: int | None = None,
         weight_mode: str = "input",
         log_bins: bool = False,
+        cylindrical_edges: tuple[Sequence[float], Sequence[float]] | None = None,
         radial_range: tuple[float, float] | None = None,
         exclude_cylinder: tuple[float, float] | None = None,
         center: tuple[float, float, float] | None = None,
@@ -2155,13 +2157,33 @@ class Histogram2D:
         self.weight_field = weight_field
         self.weight_mode = weight_mode
         self.log_bins = log_bins
-        if center is not None and radial_range is None and exclude_cylinder is None:
-            raise ValueError("center requires radial_range or exclude_cylinder")
+        if center is not None and radial_range is None and exclude_cylinder is None and cylindrical_edges is None:
+            raise ValueError("center requires radial_range, exclude_cylinder, or cylindrical_edges")
         selection_center = _spatial_center(center)
         self.shell = _radial_shell(radial_range, selection_center)
         self.excluded_cylinder = _excluded_cylinder(exclude_cylinder, selection_center)
+        self.cylindrical_bins = None
+        if cylindrical_edges is not None:
+            if log_bins:
+                raise ValueError("cylindrical_edges cannot be combined with log_bins")
+            radial_edges, height_edges = (tuple(map(float, edges)) for edges in cylindrical_edges)
+            for edges, count in zip((radial_edges, height_edges), bins):
+                if (len(edges) < 2 or len(edges) != count + 1 or edges[0] < 0
+                        or any(not math.isfinite(v) for v in edges)
+                        or any(a >= b for a, b in zip(edges, edges[1:]))):
+                    raise ValueError("cylindrical edges must be finite, non-negative, increasing, and match bins")
+            self.cylindrical_bins = CylindricalHistogramBins(radial_edges, height_edges, selection_center)
         self.domain = domain
         self.reduce_fan_in = reduce_fan_in
+
+    def _intersects_cylindrical_bins(self, geom, block) -> bool:
+        coordinates = self.cylindrical_bins
+        nearest, farthest = _block_absolute_offsets(geom, block, coordinates.center)
+        r_min, r_max = math.hypot(*nearest[:2]), math.hypot(*farthest[:2])
+        if (r_min > coordinates.radial_edges[-1] or r_max < coordinates.radial_edges[0]
+                or nearest[2] > coordinates.height_edges[-1] or farthest[2] < coordinates.height_edges[0]):
+            return False
+        return _spatial_bounds_overlap(nearest, farthest, self.shell, self.excluded_cylinder)
 
     def lower(self, ctx: LoweringContext):
         ds = ctx.dataset
@@ -2196,6 +2218,8 @@ class Histogram2D:
                 if self.domain is None or self.domain.blocks is None
                 else list(self.domain.blocks)
             )
+            if self.cylindrical_bins is not None:
+                blocks = [b for b in blocks if self._intersects_cylindrical_bins(level_meta.geom, level_meta.boxes[b])]
             if not blocks:
                 continue
 
@@ -2227,6 +2251,7 @@ class Histogram2D:
                     log_bins=self.log_bins,
                     shell=self.shell,
                     excluded_cylinder=self.excluded_cylinder,
+                    cylindrical_bins=self.cylindrical_bins,
                 ),
             )
             reductions.add_stage(stage, outputs=[hist_field])
@@ -2250,6 +2275,8 @@ class Histogram2D:
             )
 
         if not hist_fields:
+            if self.cylindrical_bins is not None:
+                raise ValueError("cylindrical histogram selection does not intersect any mesh block")
             return ctx.fragment([])
 
         total_hist = reductions.reduce_pairwise(

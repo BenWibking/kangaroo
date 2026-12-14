@@ -325,6 +325,12 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
     Histogram2DParams out;
     out.shell = decode_shell(p.shell);
     out.excluded_cylinder = decode_excluded_cylinder(p.excluded_cylinder);
+    if (p.cylindrical_bins) {
+      const auto &bins = *p.cylindrical_bins;
+      out.cylindrical_bins = CylindricalHistogramBins{
+          bins.radial_edges, bins.height_edges,
+          copy_array<double, 3>(bins.center, "cylindrical histogram center")};
+    }
     out.x_range = copy_array<double, 2>(p.x_range, "histogram x range");
     out.y_range = copy_array<double, 2>(p.y_range, "histogram y range");
     out.bins = copy_array<int32_t, 2>(p.bins, "histogram bins");

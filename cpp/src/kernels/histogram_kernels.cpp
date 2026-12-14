@@ -4,8 +4,10 @@
 #include "kernel_param_support.hpp"
 #include "kangaroo/box_spatial_index.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
+#include <vector>
 
 namespace kangaroo {
 namespace {
@@ -233,9 +235,13 @@ void register_histogram_kernels(KernelRegistry &registry) {
           if (density_weight && (inputs.size() != 3 || inputs[0].desc().rank != 3))
             throw std::invalid_argument("density_times_volume requires a 3D density weight field");
           const auto &cylinder = params.excluded_cylinder;
+          const auto &coordinates = params.cylindrical_bins;
+          if (coordinates && (coordinates->radial_edges.size() != static_cast<std::size_t>(nx_bins) + 1 ||
+                              coordinates->height_edges.size() != static_cast<std::size_t>(ny_bins) + 1))
+            throw std::invalid_argument("cylindrical histogram edges do not match its bin counts");
           if (inputs[0].desc().rank != 3) {
-            if (params.shell || cylinder)
-              throw std::invalid_argument("spatial histogram selection requires a 3D AMR field");
+            if (params.shell || cylinder || coordinates)
+              throw std::invalid_argument("spatial histogram selection and binning require a 3D AMR field");
             const auto count =
                 static_cast<std::size_t>(inputs[0].desc().element_count());
             for (std::size_t input = 1; input < inputs.size(); ++input) {
@@ -281,6 +287,19 @@ void register_histogram_kernels(KernelRegistry &registry) {
           const double cell_volume =
               level.geom.dx[0] * level.geom.dx[1] * level.geom.dx[2];
           const double input_weight_scale = density_weight ? cell_volume : 1.0;
+          const auto position_bin = [](const std::vector<double> &edges, double value) {
+            if (!(edges.front() <= value && value <= edges.back())) return -1;
+            if (value == edges.back()) return static_cast<int>(edges.size()) - 2;
+            return static_cast<int>(std::upper_bound(edges.begin(), edges.end(), value) - edges.begin()) - 1;
+          };
+          std::vector<int> height_bins;
+          if (coordinates) {
+            height_bins.reserve(nz);
+            for (int k = 0; k < nz; ++k) {
+              const double z = cell_center(level.geom, 2, box.lo.z + k) - coordinates->center[2];
+              height_bins.push_back(position_bin(coordinates->height_edges, std::abs(z)));
+            }
+          }
           auto accumulate = [&](auto... typed_inputs) {
             static_assert(sizeof...(typed_inputs) == 2 ||
                           sizeof...(typed_inputs) == 3);
@@ -294,19 +313,37 @@ void register_histogram_kernels(KernelRegistry &registry) {
                 const int gj = box.lo.y + j;
                 const bool inside_radius = cylinder &&
                     std::hypot(x_offset, cell_center(level.geom, 1, gj) - cylinder->center[1]) <= cylinder->radius;
+                int radial_bin = -1;
+                if (coordinates) {
+                  const double dx = cell_center(level.geom, 0, gi) - coordinates->center[0];
+                  const double dy = cell_center(level.geom, 1, gj) - coordinates->center[1];
+                  radial_bin = position_bin(coordinates->radial_edges, std::hypot(dx, dy));
+                  if (radial_bin < 0) continue;
+                }
                 for (int k = 0; k < nz; ++k) {
                   const int32_t cell[] = {gi, gj, box.lo.z + k};
                   if (coverage && coverage->contains(cell)) continue;
                   if (inside_radius && std::abs(cell_center(level.geom, 2, cell[2]) - cylinder->center[2]) <=
                                            cylinder->half_height)
                     continue;
-                  if (params.shell && !in_shell(*params.shell, level.geom, gi, gj, cell[2]))
+                  if (!coordinates && params.shell && !in_shell(*params.shell, level.geom, gi, gj, cell[2]))
                     continue;
                   const double x = static_cast<double>(x_values(i, j, k));
-                  const int ix = x_bin(x);
-                  if (ix < 0) continue;
-                  const int iy = y_bin(static_cast<double>(y_values(i, j, k)));
-                  if (iy < 0) continue;
+                  int ix, iy;
+                  if (coordinates) {
+                    const double y = static_cast<double>(y_values(i, j, k));
+                    if (!(xlo <= x && x <= xhi && ylo <= y && y < yhi)) continue;
+                    iy = height_bins[k];
+                    if (iy < 0) continue;
+                    if (params.shell && !in_shell(*params.shell, level.geom, gi, gj, cell[2]))
+                      continue;
+                    ix = radial_bin;
+                  } else {
+                    ix = x_bin(x);
+                    if (ix < 0) continue;
+                    iy = y_bin(static_cast<double>(y_values(i, j, k)));
+                    if (iy < 0) continue;
+                  }
                   double weight = 1.0;
                   if constexpr (sizeof...(typed_inputs) == 3) {
                     weight =

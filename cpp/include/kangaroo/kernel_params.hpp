@@ -182,6 +182,13 @@ struct Histogram1DParams {
   KANGAROO_SERIALIZE_FIELDS(range & bins & shell)
 };
 
+struct CylindricalHistogramBins {
+  std::vector<double> radial_edges;
+  std::vector<double> height_edges;
+  std::array<double, 3> center{};
+  KANGAROO_SERIALIZE_FIELDS(radial_edges & height_edges & center)
+};
+
 struct Histogram2DParams {
   std::array<double, 2> x_range{0.0, 1.0};
   std::array<double, 2> y_range{0.0, 1.0};
@@ -191,8 +198,9 @@ struct Histogram2DParams {
   std::shared_ptr<const BoxSpatialIndex> coverage_index;  // Built locally from the plan.
   std::optional<RadialShell> shell;
   std::optional<ExcludedCylinder> excluded_cylinder;
+  std::optional<CylindricalHistogramBins> cylindrical_bins;
   KANGAROO_SERIALIZE_FIELDS(x_range & y_range & bins & weight_mode & log_bins &
-                            shell & excluded_cylinder)
+                            shell & excluded_cylinder & cylindrical_bins)
 };
 
 struct ParticleFieldParams {

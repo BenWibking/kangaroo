@@ -136,6 +136,7 @@ table UniformSliceParams { axis:int = 2; coord:double; rect:[double]; resolution
 table RadialShell { r_min:double; r_max:double; center:[double]; }
 table Histogram1DParams { bounds:[double]; bins:int = 1; shell:RadialShell; }
 table ExcludedCylinder { radius:double; half_height:double; center:[double]; }
+table CylindricalHistogramBins { radial_edges:[double]; height_edges:[double]; center:[double]; }
 table Histogram2DParams {
   x_range:[double];
   y_range:[double];
@@ -144,6 +145,7 @@ table Histogram2DParams {
   log_bins:bool;
   shell:RadialShell;
   excluded_cylinder:ExcludedCylinder;
+  cylindrical_bins:CylindricalHistogramBins;
 }
 table ParticleFieldParams { particle_type:string; field_name:string; }
 table ParticleCicGridParams {

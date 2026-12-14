@@ -335,6 +335,12 @@ def test_log_temperature_density_histogram_weights_uncovered_amr_cells(monkeypat
                               bins=(2, 2), weights=3, weight_mode="density_times_volume", log_bins=True)
     hist = pipe.histogram2d(1, 2, x_range=(1., 100.), y_range=(10., 1000.),
                             bins=(2, 2), weight_mode="cell_mass", log_bins=True)
+    spatial_edges = ((0., 1., 2., 4., 8.), (0., 1., 2.))
+    spatial = pipe.histogram2d(
+        1, 2, x_range=(1., 100.), y_range=(10., 1000.), bins=(4, 2),
+        weight_mode="cell_mass", cylindrical_edges=spatial_edges,
+        radial_range=(0., 7.), exclude_cylinder=(1., 0.5),
+    )
     pipe.run()
     density_edges, temperature_edges = hist.edges
     np.testing.assert_allclose(density_edges, [1., 10., 100.])
@@ -353,6 +359,19 @@ def test_log_temperature_density_histogram_weights_uncovered_amr_cells(monkeypat
                                      weights=tracer_mass[valid])
     actual = rt.get_task_chunk_array(step=0, level=0, field=ejecta.counts.field, block=0, dataset=ds)
     np.testing.assert_allclose(actual, expected)
+
+    # Density and temperature now select samples, not their bin coordinates.
+    xyz = np.concatenate(([[3., 1., 1.], [5., 1., 1.], [7., 1., 1.]],
+                          np.indices((2, 2, 2)).reshape(3, -1).T + 0.5))
+    r = np.hypot(xyz[:, 0], xyz[:, 1])
+    z = xyz[:, 2]
+    selected = (1 <= density) & (density <= 100) & (10 <= temperature) & (temperature < 1000)
+    selected &= (np.hypot(r, z) < 7) & ((r > 1) | (z > 0.5))
+    expected, _, _ = np.histogram2d(r[selected], z[selected], bins=spatial_edges, weights=weights[selected])
+    actual = rt.get_task_chunk_array(step=0, level=0, field=spatial.counts.field, block=0, dataset=ds)
+    assert spatial.edges == tuple(map(list, spatial_edges))
+    np.testing.assert_allclose(actual, expected)
+    assert actual.sum() == 94.0
 
 
 def test_histogram_cdf_helpers() -> None:
