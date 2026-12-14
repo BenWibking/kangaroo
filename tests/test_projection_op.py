@@ -119,6 +119,42 @@ def test_worker_projection_matches_reduction_without_block_images(monkeypatch) -
     np.testing.assert_array_equal(image(empty), np.zeros_like(expected))
 
 
+def test_fused_projection_selects_temperature_shell_and_excludes_disk(monkeypatch) -> None:
+    from analysis import Runtime
+    from analysis.dataset import open_dataset
+    from analysis.pipeline import pipeline
+
+    monkeypatch.setenv("KANGAROO_EXECUTOR_MODE", "streaming")
+    rt = Runtime()
+    runmeta = _make_amr_runmeta()
+    ds = open_dataset("memory://warm-column", runmeta=runmeta, runtime=rt)
+    rho = ds.field_id("rho")
+    temp = ds.field_id("temp")
+    expected = np.zeros((8, 8))
+    for level, shape, dx, density in ((0, (8, 8, 8), 1., 1.), (1, (8, 16, 16), 0.5, 3.)):
+        x, y, z = (np.indices(shape) + 0.5) * dx
+        temperature = np.where(y < 1, 10000., 1000.)
+        for fid, data in ((rho, np.full(shape, density)), (temp, temperature)):
+            ds._h.set_chunk_ref(0, level, fid, 0, 0, data.tobytes(), "f64", list(shape))
+        r = np.hypot(x, y)
+        dist = np.hypot(r, z)
+        keep = (1 < dist) & (dist < 7) & ((r > 3) | (z > 2)) & (y >= 1)
+        if level == 0:
+            keep &= x > 4  # The finer block covers the other half of the coarse grid.
+        np.add.at(expected, (z[keep].astype(int), x[keep].astype(int)), density * dx**3)
+
+    pipe = pipeline(runtime=rt, dataset=ds, runmeta=runmeta)
+    handle = pipe.uniform_projection(
+        axis="y", axis_bounds=(0., 8.), rect=(0., 0., 8., 8.), resolution=(8, 8),
+        expression="if(t >= 1000, if(t < 10000, rho, 0), 0)", variables={"rho": rho, "t": temp},
+        worker_local=True, radial_range=(1., 7.), exclude_cylinder=(3., 2.),
+    )
+    pipe.run()
+    actual = rt.get_task_chunk_array(step=0, level=0, field=handle.field, block=0, dataset=ds)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.sum() > 0
+
+
 @pytest.mark.parametrize("mode", ["eager", "streaming"])
 def test_per_block_projection_releases_intermediate_images(mode, tmp_path, monkeypatch) -> None:
     from analysis import Runtime

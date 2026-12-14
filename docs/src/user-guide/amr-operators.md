@@ -212,7 +212,11 @@ phase = ds["density"].histogram2d(
 A cell contributes only if its center satisfies `r_min < r < r_max`; cells
 on either boundary are excluded. As with an unrestricted histogram, covered
 coarse cells do not contribute, and `weights` can be supplied independently.
-The shell selects cells in 3D, so it is not available on slices or projections.
+For `histogram2d()`, `exclude_cylinder=(radius, half_height)` drops cell
+centers with cylindrical `R <= radius` and `|z| <= half_height` relative to
+`center`, also in dataset length units. It can be used alone or with the
+spherical shell. These spatial selections are not available on slices or
+projections.
 
 ## Vorticity magnitude
 

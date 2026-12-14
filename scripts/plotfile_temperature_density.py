@@ -21,8 +21,10 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--bins", nargs=2, type=int, default=(128, 128), metavar=("DENSITY", "TEMPERATURE"))
     parser.add_argument("--radial-range-kpc", nargs=2, type=float, metavar=("MIN", "MAX"),
                         help="Only bin cells with MIN < spherical radius < MAX (kpc).")
+    parser.add_argument("--exclude-cylinder-kpc", nargs=2, type=float, metavar=("RADIUS", "HALF_HEIGHT"),
+                        help="Skip cells with cylindrical R <= RADIUS and |z| <= HALF_HEIGHT (kpc).")
     parser.add_argument("--center-kpc", nargs=3, type=float, metavar=("X", "Y", "Z"),
-                        help="Shell center in kpc (default: coordinate origin).")
+                        help="Shell and cylinder center in kpc (default: coordinate origin).")
     parser.add_argument("--density")
     parser.add_argument("--temperature")
     parser.add_argument("--ejecta-density", metavar="FIELD",
@@ -41,9 +43,12 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
         lo, hi = args.radial_range_kpc
         if not (0 <= lo < hi and math.isfinite(hi * KPC_CM)):
             parser.error("--radial-range-kpc requires finite radii with 0 <= MIN < MAX")
+    if args.exclude_cylinder_kpc is not None:
+        if not all(v > 0 and math.isfinite(v * KPC_CM) for v in args.exclude_cylinder_kpc):
+            parser.error("--exclude-cylinder-kpc requires a finite, positive radius and half-height")
     if args.center_kpc is not None:
-        if args.radial_range_kpc is None:
-            parser.error("--center-kpc requires --radial-range-kpc")
+        if args.radial_range_kpc is None and args.exclude_cylinder_kpc is None:
+            parser.error("--center-kpc requires --radial-range-kpc or --exclude-cylinder-kpc")
         if not all(math.isfinite(v * KPC_CM) for v in args.center_kpc):
             parser.error("--center-kpc requires three finite coordinates")
     if unknown and args.validate_only:
@@ -95,6 +100,8 @@ def main() -> int:
                 weight_mode="density_times_volume" if ejecta_density is not None else "cell_mass",
                 radial_range=(tuple(r * KPC_CM for r in args.radial_range_kpc)
                               if args.radial_range_kpc is not None else None),
+                exclude_cylinder=(tuple(v * KPC_CM for v in args.exclude_cylinder_kpc)
+                                  if args.exclude_cylinder_kpc is not None else None),
                 center=(tuple(x * KPC_CM for x in args.center_kpc)
                         if args.center_kpc is not None else None),
             )
@@ -122,6 +129,9 @@ def main() -> int:
         }
         if args.radial_range_kpc is not None:
             payload["radial_range_kpc"] = args.radial_range_kpc
+        if args.exclude_cylinder_kpc is not None:
+            payload["exclude_cylinder_kpc"] = args.exclude_cylinder_kpc
+        if args.radial_range_kpc is not None or args.exclude_cylinder_kpc is not None:
             payload["center_kpc"] = args.center_kpc or [0.0, 0.0, 0.0]
         args.output_json.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
         print(f"Wrote {args.output_json} (in-range mass {payload['total_mass_msun']:.6g} Msun)")

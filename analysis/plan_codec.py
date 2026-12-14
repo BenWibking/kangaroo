@@ -17,6 +17,7 @@ from .fb import (
     DependencyRule,
     Domain,
     DynamicUpperBound,
+    ExcludedCylinder,
     FieldExprParams,
     FieldRef,
     FiniteOnlyParams,
@@ -140,6 +141,12 @@ def _shell(value: model_params.RadialShell | None) -> RadialShell.RadialShellT |
     return RadialShell.RadialShellT(value.r_min, value.r_max, list(value.center))
 
 
+def _excluded_cylinder(value: model_params.ExcludedCylinder | None) -> ExcludedCylinder.ExcludedCylinderT | None:
+    if value is None:
+        return None
+    return ExcludedCylinder.ExcludedCylinderT(value.radius, value.half_height, list(value.center))
+
+
 def _params(value: model_params.KernelParams) -> tuple[int, Any]:
     p = model_params
     if isinstance(value, p.NoKernelParams):
@@ -189,6 +196,8 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             params.accumulatorId = value.accumulator_id
             params.expression = value.expression
             params.variables = list(value.variables)
+        params.shell = _shell(value.shell)
+        params.excludedCylinder = _excluded_cylinder(value.excluded_cylinder)
         return KernelParams.KernelParams.UniformProjectionParams, params
     if isinstance(value, p.SkyProjectionParams):
         params = SkyProjectionParams.SkyProjectionParamsT(
@@ -212,7 +221,7 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
     if isinstance(value, p.Histogram2DParams):
         return KernelParams.KernelParams.Histogram2DParams, Histogram2DParams.Histogram2DParamsT(
             list(value.x_range), list(value.y_range), list(value.bins), value.weight_mode, value.log_bins,
-            _shell(value.shell),
+            _shell(value.shell), _excluded_cylinder(value.excluded_cylinder),
         )
     if isinstance(value, p.ParticleFieldParams):
         return KernelParams.KernelParams.ParticleFieldParams, ParticleFieldParams.ParticleFieldParamsT(

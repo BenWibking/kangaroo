@@ -4,6 +4,7 @@
 #include "kernel_param_support.hpp"
 #include "kangaroo/box_spatial_index.hpp"
 
+#include <cmath>
 #include <optional>
 
 namespace kangaroo {
@@ -167,8 +168,9 @@ void register_histogram_kernels(KernelRegistry &registry) {
      * @par Chunk inputs `inputs[0]` and `inputs[1]` are matching real-valued x
      * and y block grids; optional `inputs[2]` is a matching weight grid.
      * @par Typed parameters `x_range`, `y_range`, `bins`, `weight_mode`,
-     * and `log_bins` define binning and weighting. The coverage index excludes
-     * cells represented on finer AMR levels.
+     * and `log_bins` define binning and weighting. The shell and excluded
+     * cylinder select cell centers; the coverage index excludes cells
+     * represented on finer AMR levels.
      * @par Chunk outputs `outputs[0]` is an f64 two-dimensional histogram.
      */
     registry.register_typed_kernel<Params>(
@@ -230,9 +232,10 @@ void register_histogram_kernels(KernelRegistry &registry) {
           const bool density_weight = params.weight_mode == "density_times_volume";
           if (density_weight && (inputs.size() != 3 || inputs[0].desc().rank != 3))
             throw std::invalid_argument("density_times_volume requires a 3D density weight field");
+          const auto &cylinder = params.excluded_cylinder;
           if (inputs[0].desc().rank != 3) {
-            if (params.shell)
-              throw std::invalid_argument("radial_range requires a 3D AMR field");
+            if (params.shell || cylinder)
+              throw std::invalid_argument("spatial histogram selection requires a 3D AMR field");
             const auto count =
                 static_cast<std::size_t>(inputs[0].desc().element_count());
             for (std::size_t input = 1; input < inputs.size(); ++input) {
@@ -286,11 +289,17 @@ void register_histogram_kernels(KernelRegistry &registry) {
             const auto y_values = std::get<1>(typed).grid();
             for (int i = 0; i < nx; ++i) {
               const int gi = box.lo.x + i;
+              const double x_offset = cylinder ? cell_center(level.geom, 0, gi) - cylinder->center[0] : 0.0;
               for (int j = 0; j < ny; ++j) {
                 const int gj = box.lo.y + j;
+                const bool inside_radius = cylinder &&
+                    std::hypot(x_offset, cell_center(level.geom, 1, gj) - cylinder->center[1]) <= cylinder->radius;
                 for (int k = 0; k < nz; ++k) {
                   const int32_t cell[] = {gi, gj, box.lo.z + k};
                   if (coverage && coverage->contains(cell)) continue;
+                  if (inside_radius && std::abs(cell_center(level.geom, 2, cell[2]) - cylinder->center[2]) <=
+                                           cylinder->half_height)
+                    continue;
                   if (params.shell && !in_shell(*params.shell, level.geom, gi, gj, cell[2]))
                     continue;
                   const double x = static_cast<double>(x_values(i, j, k));

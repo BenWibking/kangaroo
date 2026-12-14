@@ -115,6 +115,20 @@ struct UniformSliceCellParams {
                             rect & resolution)
 };
 
+struct RadialShell {
+  double r_min = 0.0;
+  double r_max = 0.0;
+  std::array<double, 3> center{};
+  KANGAROO_SERIALIZE_FIELDS(r_min & r_max & center)
+};
+
+struct ExcludedCylinder {
+  double radius = 0.0;
+  double half_height = 0.0;
+  std::array<double, 3> center{};
+  KANGAROO_SERIALIZE_FIELDS(radius & half_height & center)
+};
+
 struct UniformProjectionParams {
   int32_t axis = 2;
   std::array<double, 2> axis_bounds{0.0, 1.0};
@@ -124,8 +138,11 @@ struct UniformProjectionParams {
   int32_t accumulator_id = -1;
   std::string expression;
   std::vector<std::string> variables;
+  std::optional<RadialShell> shell;
+  std::optional<ExcludedCylinder> excluded_cylinder;
   KANGAROO_SERIALIZE_FIELDS(axis & axis_bounds & rect & resolution &
-                            accumulator_id & expression & variables)
+                            accumulator_id & expression & variables & shell &
+                            excluded_cylinder)
 };
 
 struct SkyProjectionParams {
@@ -157,13 +174,6 @@ struct UniformSliceParams {
   KANGAROO_SERIALIZE_FIELDS(axis & coord & rect & resolution)
 };
 
-struct RadialShell {
-  double r_min = 0.0;
-  double r_max = 0.0;
-  std::array<double, 3> center{};
-  KANGAROO_SERIALIZE_FIELDS(r_min & r_max & center)
-};
-
 struct Histogram1DParams {
   std::array<double, 2> range{0.0, 1.0};
   int32_t bins = 1;
@@ -180,7 +190,9 @@ struct Histogram2DParams {
   bool log_bins = false;
   std::shared_ptr<const BoxSpatialIndex> coverage_index;  // Built locally from the plan.
   std::optional<RadialShell> shell;
-  KANGAROO_SERIALIZE_FIELDS(x_range & y_range & bins & weight_mode & log_bins & shell)
+  std::optional<ExcludedCylinder> excluded_cylinder;
+  KANGAROO_SERIALIZE_FIELDS(x_range & y_range & bins & weight_mode & log_bins &
+                            shell & excluded_cylinder)
 };
 
 struct ParticleFieldParams {

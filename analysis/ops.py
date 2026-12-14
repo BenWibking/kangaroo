@@ -27,6 +27,7 @@ from .hydrogen_eos import hi_mass_fraction_expression
 from .kernel_params import (
     AmrSubboxPackParams,
     CylindricalFluxParams,
+    ExcludedCylinder,
     FluxSurfaceParams,
     GradStencilParams,
     Histogram1DParams,
@@ -195,6 +196,25 @@ def _bounds_1d(
     terms = abs(x0) + max(abs(lo - origin), abs(hi + 1 - origin)) * abs(dx) + abs(dx)
     pad = 16.0 * sys.float_info.epsilon * terms
     return lower - pad, upper + pad
+
+
+def _block_absolute_offsets(geom, block, center):
+    """Conservative min/max absolute coordinate offsets per axis."""
+    nearest, farthest = [], []
+    for axis, origin in enumerate(center):
+        lo, hi = _bounds_1d(block.lo[axis], block.hi[axis], geom.x0[axis], geom.dx[axis], geom.index_origin[axis])
+        lo -= origin
+        hi -= origin
+        nearest.append(max(lo, -hi, 0.0))
+        farthest.append(max(abs(lo), abs(hi)))
+    return nearest, farthest
+
+
+def _spatial_bounds_overlap(nearest, farthest, shell, cylinder) -> bool:
+    if shell and (math.hypot(*nearest) > shell.r_max or math.hypot(*farthest) < shell.r_min):
+        return False
+    return not (cylinder and farthest[2] <= cylinder.half_height
+                and math.hypot(*farthest[:2]) <= cylinder.radius)
 
 
 def _resolve_real_dtype(dtype: DType | str) -> DType:
@@ -394,6 +414,9 @@ class UniformProjection:
         worker_local: bool = False,
         expression: str = "",
         variables: tuple[tuple[str, int], ...] = (),
+        radial_range: tuple[float, float] | None = None,
+        exclude_cylinder: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
     ) -> None:
         self.field = field
         self.axis = axis
@@ -406,6 +429,11 @@ class UniformProjection:
         self.worker_local = worker_local
         self.expression = expression
         self.variables = variables
+        if center is not None and radial_range is None and exclude_cylinder is None:
+            raise ValueError("center requires radial_range or exclude_cylinder")
+        self.center = _spatial_center(center)
+        self.shell = _radial_shell(radial_range, self.center)
+        self.excluded_cylinder = _excluded_cylinder(exclude_cylinder, self.center)
 
     def _regions(self, ctx: LoweringContext, axis_idx: int):
         levels = ctx.runmeta.steps[ctx.dataset.step].levels
@@ -423,6 +451,13 @@ class UniformProjection:
                     rect=self.rect,
                 )
             )
+            if self.shell or self.excluded_cylinder:
+                blocks = [
+                    b for b in blocks if _spatial_bounds_overlap(
+                        *_block_absolute_offsets(level_meta.geom, level_meta.boxes[b], self.center),
+                        self.shell, self.excluded_cylinder,
+                    )
+                ]
             if not blocks:
                 continue
 
@@ -465,6 +500,8 @@ class UniformProjection:
                         rect=tuple(self.rect),
                         resolution=(nx, ny),
                         covered_boxes=covered_payload,
+                        shell=self.shell,
+                        excluded_cylinder=self.excluded_cylinder,
                     ),
                 )
             reductions.add_stage(stage, outputs=[sum_field])
@@ -547,6 +584,7 @@ class UniformProjection:
             level_params = UniformProjectionParams(
                 **params, covered_boxes=covered, expression=self.expression,
                 variables=tuple(name for name, _ in self.variables),
+                shell=self.shell, excluded_cylinder=self.excluded_cylinder,
             )
             # Chunk tasks copy their template into continuations. Bound the
             # block list in each copy without partitioning the image or LOS.
@@ -1916,24 +1954,40 @@ class CylindricalFluxSurfaceIntegral(FluxSurfaceIntegral):
         return ctx.fragment(reductions.stages)
 
 
-def _histogram_shell(
+def _spatial_center(center: tuple[float, float, float] | None) -> tuple[float, float, float]:
+    if center is None:
+        return (0.0, 0.0, 0.0)
+    if len(center) != 3 or not all(math.isfinite(v) for v in center):
+        raise ValueError("center must contain three finite coordinates")
+    return tuple(map(float, center))
+
+
+def _radial_shell(
     radial_range: tuple[float, float] | None,
-    center: tuple[float, float, float] | None,
+    center: tuple[float, float, float],
 ) -> RadialShell | None:
     if radial_range is None:
-        if center is not None:
-            raise ValueError("center requires radial_range")
         return None
     if len(radial_range) != 2:
         raise ValueError("radial_range must contain two radii")
     r_min, r_max = map(float, radial_range)
     if not (0.0 <= r_min < r_max and math.isfinite(r_max)):
         raise ValueError("radial_range must be finite with 0 <= r_min < r_max")
-    if center is None:
-        center = (0.0, 0.0, 0.0)
-    if len(center) != 3 or not all(math.isfinite(v) for v in center):
-        raise ValueError("center must contain three finite coordinates")
-    return RadialShell(r_min, r_max, tuple(map(float, center)))
+    return RadialShell(r_min, r_max, center)
+
+
+def _excluded_cylinder(
+    bounds: tuple[float, float] | None,
+    center: tuple[float, float, float],
+) -> ExcludedCylinder | None:
+    if bounds is None:
+        return None
+    if len(bounds) != 2:
+        raise ValueError("exclude_cylinder must contain a radius and half-height")
+    radius, half_height = map(float, bounds)
+    if not all(math.isfinite(v) and v > 0 for v in (radius, half_height)):
+        raise ValueError("exclude_cylinder requires a finite, positive radius and half-height")
+    return ExcludedCylinder(radius, half_height, center)
 
 
 class Histogram1D:
@@ -1955,7 +2009,9 @@ class Histogram1D:
         self.bins = bins
         self.out_name = out_name
         self.weight_field = weight_field
-        self.shell = _histogram_shell(radial_range, center)
+        if center is not None and radial_range is None:
+            raise ValueError("center requires radial_range")
+        self.shell = _radial_shell(radial_range, _spatial_center(center))
         self.domain = domain
         self.reduce_fan_in = reduce_fan_in
 
@@ -2085,6 +2141,7 @@ class Histogram2D:
         weight_mode: str = "input",
         log_bins: bool = False,
         radial_range: tuple[float, float] | None = None,
+        exclude_cylinder: tuple[float, float] | None = None,
         center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: Optional[int] = None,
@@ -2098,7 +2155,11 @@ class Histogram2D:
         self.weight_field = weight_field
         self.weight_mode = weight_mode
         self.log_bins = log_bins
-        self.shell = _histogram_shell(radial_range, center)
+        if center is not None and radial_range is None and exclude_cylinder is None:
+            raise ValueError("center requires radial_range or exclude_cylinder")
+        selection_center = _spatial_center(center)
+        self.shell = _radial_shell(radial_range, selection_center)
+        self.excluded_cylinder = _excluded_cylinder(exclude_cylinder, selection_center)
         self.domain = domain
         self.reduce_fan_in = reduce_fan_in
 
@@ -2165,6 +2226,7 @@ class Histogram2D:
                     covered_boxes=covered_payload,
                     log_bins=self.log_bins,
                     shell=self.shell,
+                    excluded_cylinder=self.excluded_cylinder,
                 ),
             )
             reductions.add_stage(stage, outputs=[hist_field])

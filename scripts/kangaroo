@@ -39,7 +39,8 @@ For temperature-density, pass --density-range MIN MAX (g/cm^3) and
 --temperature-range MIN MAX (K). Optional: --bins NX NY (default: 128 128),
 --density FIELD, --temperature FIELD. Use --ejecta-density FIELD to weight by
 passive scalar partial density times cell volume instead of gas mass. Select a shell with
---radial-range-kpc MIN MAX (exclusive); --center-kpc X Y Z defaults to the origin.
+--radial-range-kpc MIN MAX (exclusive). Drop the disk with --exclude-cylinder-kpc
+RADIUS HALF_HEIGHT (inclusive, along z). --center-kpc X Y Z defaults to the origin.
 
 Outputs: results/CAMPAIGN/PLOTFILE/ANALYSIS/
 Set KANGAROO_CAMPAIGN to omit --campaign. Existing batch environment settings
@@ -202,7 +203,7 @@ while [[ $# -gt 0 ]]; do
       campaign=$2; shift 2 ;;
     --campaign=*) campaign=${1#*=}; shift ;;
     --dry-run) dry_run=1; shift ;;
-    --bins|--density-range|--temperature-range|--radial-range-kpc)
+    --bins|--density-range|--temperature-range|--radial-range-kpc|--exclude-cylinder-kpc)
       [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
       [[ $# -ge 3 ]] || fail "$1 requires two values"
       analysis_args+=("$1" "$2" "$3"); shift 3 ;;

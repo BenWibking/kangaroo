@@ -1080,11 +1080,18 @@ class Pipeline:
         worker_local: bool = False,
         expression: str | None = None,
         variables: dict[str, int | FieldHandle] | None = None,
+        radial_range: tuple[float, float] | None = None,
+        exclude_cylinder: tuple[float, float] | None = None,
+        center: tuple[float, float, float] | None = None,
     ) -> FieldHandle:
         """Integrate a field, or fuse a cell expression into a worker-local projection.
 
         Worker-local summation depends on task scheduling and requires the
         streaming executor. Use source fields to stream without storing derived blocks.
+        ``radial_range`` keeps centers strictly inside a spherical shell;
+        ``exclude_cylinder=(radius, half_height)`` removes centers inside or
+        on a z-aligned cylinder. Both use ``center`` (default: origin) and
+        dataset length units.
         """
         if expression is not None or variables is not None:
             if (not worker_local or field is not None or not expression or not expression.strip()
@@ -1110,6 +1117,9 @@ class Pipeline:
             worker_local=worker_local,
             expression=expression or "",
             variables=tuple((name, self._as_field_id(value)) for name, value in (variables or {}).items()),
+            radial_range=radial_range,
+            exclude_cylinder=exclude_cylinder,
+            center=center,
         ).lower(self._ctx)
         self._append_fragment(fragment)
         out_field = self._sink_fields(fragment)[-1]
@@ -1438,6 +1448,7 @@ class Pipeline:
         weight_mode: str = "input",
         log_bins: bool = False,
         radial_range: tuple[float, float] | None = None,
+        exclude_cylinder: tuple[float, float] | None = None,
         center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: int | None = None,
@@ -1455,6 +1466,7 @@ class Pipeline:
             weight_mode=weight_mode,
             log_bins=log_bins,
             radial_range=radial_range,
+            exclude_cylinder=exclude_cylinder,
             center=center,
             domain=domain,
             reduce_fan_in=reduce_fan_in,

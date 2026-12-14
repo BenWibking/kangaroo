@@ -172,7 +172,11 @@ fields are inferred from plotfile metadata, or can be set with `--density FIELD`
 and `--temperature FIELD`. `histogram` is an alias for `temperature-density`.
 Pass `--radial-range-kpc MIN MAX` to include only cells whose centers satisfy
 `MIN < r < MAX` about the origin (or `--center-kpc X Y Z`). Omit the option to
-include the full volume. The command assumes plotfile lengths are in cm.
+include the full volume. Use `--exclude-cylinder-kpc 25 0.25` to drop cells
+whose centers have cylindrical radius `R <= 25 kpc` and `|z| <= 0.25 kpc`.
+The cylinder is aligned with the z-axis and shares `--center-kpc` with the shell;
+you can use either selection on its own or combine them. The command assumes
+plotfile lengths are in cm.
 
 ```bash
 kangaroo histogram /path/to/plt000100 --campaign my_run \
