@@ -198,7 +198,12 @@ mass fraction. The axes are still gas density and temperature, but each cell
 contributes `ejecta_density × cell volume`. This writes
 `temperature_density_ejecta_histogram.json` alongside the gas histogram without
 replacing it. `kangaroo plot-temperature-density` plots each available histogram;
-the ejecta image is `temperature_density_ejecta.png`.
+the ejecta image is `temperature_density_ejecta.png`. When both histograms are
+present, it also writes `temperature_density_ejecta_fraction.png`, showing ejecta
+mass divided by total gas mass in each bin. Bins with no gas mass are left blank.
+The two histograms must use the same plotfile, fields, bin edges, and spatial
+selection. To retain an existing pair, use a different `--campaign` when
+running the gas and ejecta histograms with a new exclusion.
 
 `temperature_density/temperature_density_histogram.json` stores the physical
 bin edges, mass per bin in solar masses (density index first), and total in-range

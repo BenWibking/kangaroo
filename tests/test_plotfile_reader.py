@@ -207,37 +207,45 @@ def test_temperature_density_cli_writes_mass_bins_and_plot(tmp_path, restrict_ra
     directory.mkdir(parents=True)
     env = dict(os.environ, KANGAROO_EXECUTOR_MODE="streaming", KANGAROO_EVENT_LOG="",
                KANGAROO_REPO_ROOT=str(repo), MPLBACKEND="Agg")
-    stem = "temperature_density_ejecta" if ejecta else "temperature_density"
-    output = directory / f"{stem}_histogram.json"
-    result = subprocess.run(
-        [sys.executable, str(repo / "scripts/plotfile_temperature_density.py"), str(plotfile),
-         "--density-range", "1", "1000", "--temperature-range", "1", "1000",
-         "--temperature", "rho", "--bins", "3", "4", *selection_args,
-         *(["--ejecta-density", "scalar_0"] if ejecta else [])],
-        cwd=directory,
-        env=env, capture_output=True, text=True, timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(output.read_text())
-    assert payload["weight_density_field"] == ("scalar_0" if ejecta else "rho")
-    if exclude_disk:
-        assert payload["exclude_cylinder_kpc"] == [1 / kpc, 0.5 / kpc]
-    else:
-        assert "exclude_cylinder_kpc" not in payload
-    mass = density * (0.001 if ejecta else 1.0) / MSUN_G
-    expected, _, _ = np.histogram2d(
-        density, density, bins=(payload["density_edges"], payload["temperature_edges"]),
-        weights=mass,
-    )
-    np.testing.assert_allclose(payload["mass_msun"], expected, atol=0.0)
-    assert payload["total_mass_msun"] == pytest.approx(mass.sum(), rel=1e-14, abs=0.0)
+    for use_ejecta in ((False, True) if ejecta else (False,)):
+        stem = "temperature_density_ejecta" if use_ejecta else "temperature_density"
+        output = directory / f"{stem}_histogram.json"
+        result = subprocess.run(
+            [sys.executable, str(repo / "scripts/plotfile_temperature_density.py"), str(plotfile),
+             "--density-range", "1", "1000", "--temperature-range", "1", "1000",
+             "--temperature", "rho", "--bins", "3", "4", *selection_args,
+             *(["--ejecta-density", "scalar_0"] if use_ejecta else [])],
+            cwd=directory,
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(output.read_text())
+        assert payload["weight_density_field"] == ("scalar_0" if use_ejecta else "rho")
+        if exclude_disk:
+            assert payload["exclude_cylinder_kpc"] == [1 / kpc, 0.5 / kpc]
+        else:
+            assert "exclude_cylinder_kpc" not in payload
+        mass = density * (0.001 if use_ejecta else 1.0) / MSUN_G
+        expected, _, _ = np.histogram2d(
+            density, density, bins=(payload["density_edges"], payload["temperature_edges"]),
+            weights=mass,
+        )
+        np.testing.assert_allclose(payload["mass_msun"], expected, atol=0.0)
+        assert payload["total_mass_msun"] == pytest.approx(mass.sum(), rel=1e-14, abs=0.0)
 
     result = subprocess.run(
         [str(repo / "scripts/kangaroo"), "plot-temperature-density", "plt", "--campaign", "demo"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert (directory / f"{stem}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    png_header = b"\x89PNG\r\n\x1a\n"
+    assert (directory / "temperature_density.png").read_bytes().startswith(png_header)
+    fraction = directory / "temperature_density_ejecta_fraction.png"
+    if ejecta:
+        assert (directory / "temperature_density_ejecta.png").read_bytes().startswith(png_header)
+        assert fraction.read_bytes().startswith(png_header)
+    else:
+        assert not fraction.exists()
 
 
 @pytest.mark.parametrize("save_trace", [True, False])

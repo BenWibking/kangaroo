@@ -49,7 +49,8 @@ Jobs default to the single-node pixi-hpx runtime. Set
 KANGAROO_HPX_BACKEND=spack-hpx for the cluster MPI runtime.
 Projection currently uses the stellar yz-map settings in make_projection.submit.
 Plot commands accept either a plotfile directory or its basename and write PNGs
-beside the corresponding JSON output.
+beside the corresponding JSON output. plot-temperature-density also plots the
+binwise ejecta-to-gas mass ratio when both matching histograms are available.
 
 Examples:
   export KANGAROO_CAMPAIGN=noCGM_0.1uG_Phase0
@@ -154,6 +155,12 @@ case "$command_name" in
           found=1
         done
         [[ "$found" == 1 ]] || fail "no temperature-density histogram found in $output_dir"
+        gas_histogram="$output_dir/temperature_density_histogram.json"
+        ejecta_histogram="$output_dir/temperature_density_ejecta_histogram.json"
+        if [[ -f "$gas_histogram" && -f "$ejecta_histogram" ]]; then
+          run_plot plot_temperature_density.py "$gas_histogram" --ejecta-histogram "$ejecta_histogram" \
+            -o "$output_dir/temperature_density_ejecta_fraction.png"
+        fi
         ;;
       plot-radial-flux-to-sfr)
         flux_input="$plotfile_results/cylindrical_radial_flux/cylindrical_radial_flux.json"
