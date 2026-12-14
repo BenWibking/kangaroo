@@ -119,9 +119,12 @@ class Histogram2DHandle:
     y_range: tuple[float, float]
     bins: tuple[int, int]
     log_bins: bool = False
+    cylindrical_edges: tuple[tuple[float, ...], tuple[float, ...]] | None = None
 
     @property
     def edges(self) -> tuple[list[float], list[float]]:
+        if self.cylindrical_edges is not None:
+            return list(self.cylindrical_edges[0]), list(self.cylindrical_edges[1])
         return histogram_edges_2d(self.x_range, self.y_range, self.bins, log_bins=self.log_bins)
 
     def compute(self) -> Any:
@@ -1447,15 +1450,21 @@ class Pipeline:
         weights: int | FieldHandle | None = None,
         weight_mode: str = "input",
         log_bins: bool = False,
+        cylindrical_edges: tuple[Sequence[float], Sequence[float]] | None = None,
         radial_range: tuple[float, float] | None = None,
         exclude_cylinder: tuple[float, float] | None = None,
         center: tuple[float, float, float] | None = None,
         domain: Domain | None = None,
         reduce_fan_in: int | None = None,
     ) -> Histogram2DHandle:
+        """Bin two fields, or bin cell centers in (R, |z|) with cylindrical_edges.
+
+        In cylindrical mode x_range (closed) and y_range (half-open) select
+        cells by their field values instead of defining the bin edges.
+        """
         out_name = out or self._unique_name("histogram2d")
         weight_field = self._as_field_id(weights) if weights is not None else None
-        fragment = Histogram2D(
+        op = Histogram2D(
             x_field=self._as_field_id(x_field),
             y_field=self._as_field_id(y_field),
             x_range=x_range,
@@ -1465,20 +1474,24 @@ class Pipeline:
             weight_field=weight_field,
             weight_mode=weight_mode,
             log_bins=log_bins,
+            cylindrical_edges=cylindrical_edges,
             radial_range=radial_range,
             exclude_cylinder=exclude_cylinder,
             center=center,
             domain=domain,
             reduce_fan_in=reduce_fan_in,
-        ).lower(self._ctx)
+        )
+        fragment = op.lower(self._ctx)
         self._append_fragment(fragment)
         out_field = self._sink_fields(fragment)[-1]
+        coordinates = op.cylindrical_bins
         return Histogram2DHandle(
             counts=FieldHandle(self, out_field, out_name),
             x_range=x_range,
             y_range=y_range,
             bins=(int(bins[0]), int(bins[1])),
             log_bins=log_bins,
+            cylindrical_edges=(coordinates.radial_edges, coordinates.height_edges) if coordinates else None,
         )
 
     # Particle operators (pipeline facade)

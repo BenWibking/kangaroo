@@ -147,6 +147,13 @@ class Histogram1DParams:
 
 
 @dataclass(frozen=True)
+class CylindricalHistogramBins:
+    radial_edges: tuple[float, ...]
+    height_edges: tuple[float, ...]
+    center: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class Histogram2DParams:
     x_range: tuple[float, float] = (0.0, 1.0)
     y_range: tuple[float, float] = (0.0, 1.0)
@@ -156,6 +163,7 @@ class Histogram2DParams:
     log_bins: bool = False
     shell: RadialShell | None = None
     excluded_cylinder: ExcludedCylinder | None = None
+    cylindrical_bins: CylindricalHistogramBins | None = None
 
 
 @dataclass(frozen=True)

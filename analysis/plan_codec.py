@@ -14,6 +14,7 @@ from .fb import (
     CoveredBox,
     CoveredBoxList,
     CylindricalFluxParams,
+    CylindricalHistogramBins,
     DependencyRule,
     Domain,
     DynamicUpperBound,
@@ -219,9 +220,13 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             list(value.range), value.bins, _shell(value.shell)
         )
     if isinstance(value, p.Histogram2DParams):
+        coordinates = value.cylindrical_bins
         return KernelParams.KernelParams.Histogram2DParams, Histogram2DParams.Histogram2DParamsT(
             list(value.x_range), list(value.y_range), list(value.bins), value.weight_mode, value.log_bins,
             _shell(value.shell), _excluded_cylinder(value.excluded_cylinder),
+            CylindricalHistogramBins.CylindricalHistogramBinsT(
+                list(coordinates.radial_edges), list(coordinates.height_edges), list(coordinates.center)
+            ) if coordinates is not None else None,
         )
     if isinstance(value, p.ParticleFieldParams):
         return KernelParams.KernelParams.ParticleFieldParams, ParticleFieldParams.ParticleFieldParamsT(
