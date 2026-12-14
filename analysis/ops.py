@@ -1073,43 +1073,50 @@ class FluxSurfaceIntegral:
 
         for level_idx in range(len(levels) - 1, -1, -1):
             level_meta = levels[level_idx]
-            block_radius_indices: list[tuple[int, list[int]]] = []
+            blocks: list[int] = []
+            blocks_by_radii: dict[tuple[int, ...], list[int]] = {}
             for block_idx, block in enumerate(level_meta.boxes):
                 lo2, hi2 = self._block_radius_bounds2(level_meta, block)
-                active_radius_indices: list[int] = []
-                for radius_idx, radius2 in enumerate(radii2):
-                    if lo2 <= radius2 <= hi2:
-                        radius_intersects[radius_idx] = True
-                        active_radius_indices.append(radius_idx)
-                if active_radius_indices:
-                    block_radius_indices.append((block_idx, active_radius_indices))
-            if not block_radius_indices:
+                active_radius_indices = tuple(
+                    radius_idx for radius_idx, radius2 in enumerate(radii2)
+                    if lo2 <= radius2 <= hi2
+                )
+                if not active_radius_indices:
+                    continue
+                for radius_idx in active_radius_indices:
+                    radius_intersects[radius_idx] = True
+                blocks.append(block_idx)
+                blocks_by_radii.setdefault(active_radius_indices, []).append(block_idx)
+            if not blocks:
                 continue
-            blocks = [block_idx for block_idx, _ in block_radius_indices]
 
             covered_boxes = covered_volume_boxes(levels, level=level_idx)
             covered_payload = _covered_boxes_payload(covered_boxes)
             flux_field = ctx.temp_field(f"{self.out_name}_sum_l{level_idx}")
 
-            for block, active_radius_indices in block_radius_indices:
-                dom = ctx.domain(step=ds.step, level=level_idx, blocks=[block])
-                active_radii = [self.radii[radius_idx] for radius_idx in active_radius_indices]
-                accumulate_stage.map_blocks(
-                    name=f"flux_surface_integral_b{block}",
-                    kernel="flux_surface_bulk_accumulate" if self.bulk_profiles else "flux_surface_integral_accumulate",
-                    domain=dom,
-                    inputs=[FieldRef(fid) for fid in input_fields],
-                    outputs=[_fixed_f64_shape(flux_field, out_shape)],
-                    deps=DependencyRule(),
-                    params=FluxSurfaceParams(
-                        radii=tuple(active_radii),
-                        radius_indices=tuple(active_radius_indices),
-                        num_radii=len(self.radii),
-                        temperature_bins=tuple(self.temperature_bins or ()),
-                        gamma=self.gamma,
-                        covered_boxes=covered_payload,
-                    ),
+            # Share parameters between blocks, but cap the domain list because
+            # chunk tasks copy their template into continuations.
+            batch_size = 64
+            for radius_indices, group in blocks_by_radii.items():
+                params = FluxSurfaceParams(
+                    radii=tuple(self.radii[i] for i in radius_indices),
+                    radius_indices=radius_indices,
+                    num_radii=len(self.radii),
+                    temperature_bins=tuple(self.temperature_bins or ()),
+                    gamma=self.gamma,
+                    covered_boxes=covered_payload,
                 )
+                for start in range(0, len(group), batch_size):
+                    batch = group[start:start + batch_size]
+                    accumulate_stage.map_blocks(
+                        name=f"flux_surface_integral_b{batch[0]}",
+                        kernel="flux_surface_bulk_accumulate" if self.bulk_profiles else "flux_surface_integral_accumulate",
+                        domain=ctx.domain(step=ds.step, level=level_idx, blocks=batch),
+                        inputs=[FieldRef(fid) for fid in input_fields],
+                        outputs=[_fixed_f64_shape(flux_field, out_shape)],
+                        deps=DependencyRule(),
+                        params=params,
+                    )
             reductions.add_stage(accumulate_stage, outputs=[flux_field])
             flux_fields.append(
                 reductions.reduce_blocks(
