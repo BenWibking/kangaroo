@@ -294,6 +294,14 @@ density-weighted means of radial velocity (km/s) and temperature (K).
 Totals use the combined weights across bins. Empty selections have zero
 area and `None` means.
 
+The Python operators leave fluxes unbinned by default. The spherical and
+cylindrical batch jobs use edges `(0, 930, 3775, 7068, 2e4, 5e5, 1e9)` K.
+For Quokka's `CloudyData_UVB=HM2012_resampled.h5` with photoelectric heating,
+930 and 3775 K mark the main pressure minimum and maximum along the C++
+source term's thermal equilibrium curve. At 7068 K the inferred electron
+abundance reaches `n_e/n_H = 0.5` on that curve. These three edges are
+rounded to the nearest kelvin. The 20,000 and 500,000 K cuts are conventional.
+
 Radii must intersect the mesh. `gamma` must be greater than one.
 
 ## Cylindrical flux surfaces

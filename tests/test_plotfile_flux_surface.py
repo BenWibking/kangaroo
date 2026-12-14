@@ -133,8 +133,8 @@ def test_flux_surface_explicit_field_must_exist_in_metadata() -> None:
 
 def test_flux_surface_temperature_bins_accept_commas_and_spaces() -> None:
     np.testing.assert_allclose(
-        _parse_temperature_bins(["0,980,4126", "7105", "2.0e4,5.0e5,1.0e9"]),
-        np.array([0.0, 980.0, 4126.0, 7105.0, 2.0e4, 5.0e5, 1.0e9]),
+        _parse_temperature_bins(["0,930,3775", "7068", "2.0e4,5.0e5,1.0e9"]),
+        np.array([0.0, 930.0, 3775.0, 7068.0, 2.0e4, 5.0e5, 1.0e9]),
     )
 
 

@@ -113,7 +113,7 @@ kangaroo_launch \
   --radius-kpc "$RADIUS_KPC" \
   --zmin-kpc "$ZMIN_KPC" --zmax-kpc "$ZMAX_KPC" \
   --nbins "$NBINS" \
-  --temperature-bins 0,980,4126,7105,2.0e4,5.0e5,1.0e9 \
+  --temperature-bins 0,930,3775,7068,2.0e4,5.0e5,1.0e9 \
   --density gasDensity \
   --momx x-GasMomentum --momy y-GasMomentum --momz z-GasMomentum \
   --energy gasEnergy \
