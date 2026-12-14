@@ -705,6 +705,7 @@ class Array(LazyValue):
         magnetic_field: tuple["Array", "Array", "Array"],
         radius: float | Sequence[float],
         temperature: "Array | None" = None,
+        bulk_profiles: bool = False,
         temperature_bins: Sequence[float] | None = None,
         gamma: float = 5.0 / 3.0,
     ) -> "FluxSurfaceIntegral":
@@ -725,6 +726,7 @@ class Array(LazyValue):
             radius=radius,
             temperature=None if temperature is None else temperature._field_handle,
             temperature_bins=temperature_bins,
+            bulk_profiles=bulk_profiles,
             gamma=gamma,
             reduce_fan_in=config.get("reduction.fan_in"),
         )

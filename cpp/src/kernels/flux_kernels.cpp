@@ -10,7 +10,7 @@
 namespace kangaroo {
 
 void register_flux_kernels(KernelRegistry &registry) {
-  {
+  for (bool bulk_profiles : {false, true}) {
     using Params = FluxSurfaceParams;
 
     /**
@@ -26,21 +26,24 @@ void register_flux_kernels(KernelRegistry &registry) {
      * momentum, energy, and passive-scalar flux for each radius and temperature
      * bin.
      */
+    const char *kernel_name = bulk_profiles ? "flux_surface_bulk_accumulate"
+                                            : "flux_surface_integral_accumulate";
     registry.register_typed_kernel<Params>(
-        KernelDesc{.name = "flux_surface_integral_accumulate",
-                   .n_inputs = 9,
+        KernelDesc{.name = kernel_name,
+                   .n_inputs = bulk_profiles ? 10 : 9,
                    .n_outputs = 1,
                    .needs_neighbors = false},
-        [](const LevelMeta &level, int32_t block,
+        [bulk_profiles, kernel_name](const LevelMeta &level, int32_t block,
            std::span<const ChunkBuffer> inputs, const NeighborViews &,
            std::span<ChunkBuffer> outputs,
            const KernelParamsIR &kernel_params) {
-          const auto &params = require_kernel_params<Params>(
-              kernel_params, "flux_surface_integral_accumulate");
+          const auto &params =
+              require_kernel_params<Params>(kernel_params, kernel_name);
 
           const bool use_temperature_bins = params.temperature_bins.size() >= 2;
           const std::size_t num_temperature_bins =
               use_temperature_bins ? params.temperature_bins.size() - 1 : 1;
+          const std::size_t width = bulk_profiles ? 10 : 4;
           if (outputs.empty()) {
             return hpx::make_ready_future();
           }
@@ -48,10 +51,18 @@ void register_flux_kernels(KernelRegistry &registry) {
           std::fill(output_storage_bytes.begin(), output_storage_bytes.end(),
                     std::uint8_t{0});
           if (inputs.size() < 9 ||
+              (bulk_profiles && !use_temperature_bins) ||
               (use_temperature_bins && inputs.size() < 10) ||
               params.radii.empty() ||
               params.radius_indices.size() != params.radii.size() ||
+              params.num_radii == 0 ||
               !std::isfinite(params.gamma) || params.gamma <= 1.0) {
+            return hpx::make_ready_future();
+          }
+          const std::size_t required_bytes =
+              params.num_radii * 2 * num_temperature_bins * width *
+              sizeof(double);
+          if (output_storage_bytes.size() < required_bytes) {
             return hpx::make_ready_future();
           }
           if (use_temperature_bins) {
@@ -266,20 +277,43 @@ void register_flux_kernels(KernelRegistry &registry) {
             const double scalar_flux = scalar_density * vr * area;
             const std::array<double, 4> fluxes{mass_flux, hydro_energy_flux,
                                                mhd_energy_flux, scalar_flux};
-            const std::size_t radius_base =
-                static_cast<std::size_t>(params.radius_indices[radius_idx]) *
-                2 * num_temperature_bins * 4;
-            for (std::size_t component = 0; component < fluxes.size();
-                 ++component) {
-              const std::size_t sign_bin = fluxes[component] < 0.0 ? 0 : 1;
-              const auto output_index = radius_base +
-                                        sign_bin * num_temperature_bins * 4 +
-                                        temperature_bin * 4 + component;
+            // In profile mode slots 4-9 are additive surface moments,
+            // normalized only after all AMR blocks and localities have been
+            // reduced. For these six slots, index 0 is all fluid and index 1 is
+            // strictly outward (vr > 0).
+            const auto add = [&](std::size_t group, std::size_t col,
+                                 double value) {
+              const auto idx =
+                  ((static_cast<std::size_t>(params.radius_indices[radius_idx]) *
+                        2 +
+                    group) *
+                       num_temperature_bins +
+                   temperature_bin) *
+                      width +
+                  col;
               store_buffer_scalar(
-                  output_storage_bytes.data(), output_index,
-                  load_buffer_scalar<double>(output_storage_bytes.data(),
-                                             output_index) +
-                      fluxes[component]);
+                  output_storage_bytes.data(), idx,
+                  load_buffer_scalar<double>(output_storage_bytes.data(), idx) +
+                      value);
+            };
+            for (std::size_t c = 0; c < fluxes.size(); ++c) {
+              add(fluxes[c] < 0.0 ? 0 : 1, c, fluxes[c]);
+            }
+            if (bulk_profiles) {
+              const std::array<double, 6> moments{
+                  area,
+                  rho * area,
+                  mass_flux,
+                  rho * area * temperature,
+                  vr * area,
+                  temperature * area,
+              };
+              for (std::size_t c = 0; c < moments.size(); ++c) {
+                add(0, 4 + c, moments[c]);
+                if (vr > 0.0) {
+                  add(1, 4 + c, moments[c]);
+                }
+              }
             }
           };
 

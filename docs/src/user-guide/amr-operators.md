@@ -274,6 +274,26 @@ flux_by_temperature = ds["density"].flux_surface_integral(
 )
 ```
 
+Add `bulk_profiles=True` to the temperature-binned call to compute surface
+means. The four signed fluxes in `result.values` keep the same shape.
+`result.bulk_profiles` is `None` unless requested; otherwise it contains one
+profile per radius, even for a single radius. For example, after enabling
+profiles in the call above:
+
+```python
+result = flux_by_temperature.compute()
+profile = result.bulk_profiles[0]
+mean_density = profile["all"]["density_area_g_cm3"]
+first_bin = profile["outward"]["by_temperature"][0]
+mean_velocity = first_bin["radial_velocity_density_weighted_kms"]
+```
+
+`all` includes all selected gas; `outward` includes only positive radial
+velocities. Both report area, area-weighted density, and area- and
+density-weighted means of radial velocity (km/s) and temperature (K).
+Totals use the combined weights across bins. Empty selections have zero
+area and `None` means.
+
 The Python operators leave fluxes unbinned by default. The spherical and
 cylindrical batch jobs use edges `(0, 930, 3775, 7068, 2e4, 5e5, 1e9)` K.
 For Quokka's `CloudyData_UVB=HM2012_resampled.h5` with photoelectric heating,

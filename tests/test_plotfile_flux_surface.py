@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+from kangaroo.results import FluxSurfaceIntegralResult
 from scripts.plotfile_flux_surface import (
     _flux_rows_and_derived,
     _intersecting_validation_blocks,
@@ -392,3 +393,42 @@ def test_flux_surface_passive_scalar_flux_plot_writes_temperature_sets(
     assert (
         tmp_path / "passive_scalar_flux_vs_radius_net_by_temperature.png"
     ).exists()
+
+
+def test_bulk_profiles_normalizes_density_and_area_weighted_means() -> None:
+    edges = np.array([0.0, 2.0e4, 1.0e9], dtype=np.float64)
+    # Two bins:
+    # bin 0: area=1, rho=1, vr=2e5 cm/s, T=1e4 K
+    # bin 1: area=3, rho=5, vr=6e5 cm/s, T=1e6 K
+    moments = np.array(
+        [
+            [
+                [1.0, 1.0, 2.0e5, 1.0e4, 2.0e5, 1.0e4],
+                [3.0, 15.0, 90.0e5, 15.0e6, 18.0e5, 3.0e6],
+            ],
+            [
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [3.0, 15.0, 90.0e5, 15.0e6, 18.0e5, 3.0e6],
+            ],
+        ],
+        dtype=np.float64,
+    )
+    packed = np.concatenate([np.zeros((2, 2, 4)), moments], axis=-1)
+    result = FluxSurfaceIntegralResult(packed, (1.0,), (), tuple(edges))
+    assert result.values.shape == (2, 2, 4)
+    assert result.bulk_profiles is not None
+    (out,) = json.loads(json.dumps(result.bulk_profiles, allow_nan=False))
+    assert out["all"]["area_cm2"] == pytest.approx(4.0)
+    assert out["all"]["density_area_g_cm3"] == pytest.approx(4.0)
+    assert out["all"]["radial_velocity_density_weighted_kms"] == pytest.approx(92.0 / 16.0)
+    assert out["all"]["temperature_density_weighted_K"] == pytest.approx(15.01e6 / 16.0)
+    assert out["all"]["radial_velocity_area_weighted_kms"] == pytest.approx(20.0 / 4.0)
+    assert out["all"]["temperature_area_weighted_K"] == pytest.approx(3.01e6 / 4.0)
+    assert out["outward"]["by_temperature"][0]["density_area_g_cm3"] is None
+    assert out["outward"]["by_temperature"][0]["radial_velocity_area_weighted_kms"] is None
+    assert out["outward"]["by_temperature"][0]["temperature_area_weighted_K"] is None
+    assert out["outward"]["radial_velocity_area_weighted_kms"] == pytest.approx(6.0)
+    assert out["outward"]["temperature_area_weighted_K"] == pytest.approx(1.0e6)
+
+    with pytest.raises(ValueError, match="bulk profiles require temperature bins"):
+        FluxSurfaceIntegralResult(packed, (1.0,), ())

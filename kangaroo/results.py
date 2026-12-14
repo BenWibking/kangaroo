@@ -102,14 +102,74 @@ class Histogram2DResult:
     y_edges: np.ndarray
 
 
+def _normalize_bulk_profiles(
+    moments: np.ndarray, edges: Sequence[float]
+) -> dict[str, dict]:
+    """Normalize one radius's reduced surface moments using validated bin edges.
+
+    Sum the moments across temperature bins before computing the overall
+    means so each bin contributes its actual area or density weight.
+    """
+    def summarize(m: np.ndarray) -> dict:
+        area, rho_area, rho_vr_area, rho_T_area, vr_area, T_area = map(float, m)
+        return {
+            "area_cm2": area,
+            "density_area_g_cm3": rho_area / area if area else None,
+            "radial_velocity_density_weighted_kms": (
+                rho_vr_area / rho_area / 1e5 if rho_area else None
+            ),
+            "temperature_density_weighted_K": rho_T_area / rho_area if rho_area else None,
+            "radial_velocity_area_weighted_kms": vr_area / area / 1e5 if area else None,
+            "temperature_area_weighted_K": T_area / area if area else None,
+        }
+
+    return {
+        group: {
+            **summarize(moments[g].sum(axis=0)),
+            "by_temperature": [
+                {
+                    "temperature_min": float(lo),
+                    "temperature_max": float(hi),
+                    **summarize(m),
+                }
+                for lo, hi, m in zip(edges[:-1], edges[1:], moments[g], strict=True)
+            ],
+        }
+        for g, group in enumerate(("all", "outward"))
+    }
+
+
 @dataclass(frozen=True)
 class FluxSurfaceIntegralResult:
-    """Materialized spherical flux components and their scientific coordinates."""
+    """Materialized spherical flux components and their scientific coordinates.
+
+    ``values`` contains only the four signed fluxes, whether or not profiles
+    were requested. ``bulk_profiles`` is ``None`` or one normalized profile
+    per radius, in ``radii`` order. Each profile has ``all`` and ``outward``
+    totals and ``by_temperature`` entries matching the JSON output. Empty
+    selections have zero area and ``None`` means.
+    """
 
     values: np.ndarray
     radii: tuple[float, ...]
     components: tuple[str, ...]
     temperature_bins: tuple[float, ...] | None = None
+    bulk_profiles: tuple[dict[str, dict], ...] | None = field(init=False, default=None)
+
+    def __post_init__(self) -> None:
+        # The bulk kernel appends six additive moments to each four-flux row.
+        if self.values.shape[-1] != 10:
+            return
+        if self.temperature_bins is None:
+            raise ValueError("bulk profiles require temperature bins")
+        # Restore singleton axes for normalization only, not for the fluxes.
+        packed = self.values.reshape(len(self.radii), 2, len(self.temperature_bins) - 1, 10)
+        profiles = tuple(
+            _normalize_bulk_profiles(moments, self.temperature_bins)
+            for moments in packed[..., 4:]
+        )
+        object.__setattr__(self, "values", self.values[..., :4].copy())
+        object.__setattr__(self, "bulk_profiles", profiles)
 
 
 @dataclass(frozen=True)

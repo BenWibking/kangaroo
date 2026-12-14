@@ -19,6 +19,7 @@ if REPO_ROOT not in sys.path:
 from analysis import Runtime, run_console_main  # noqa: E402
 from analysis.dataset import open_dataset  # noqa: E402
 from analysis.pipeline import pipeline  # noqa: E402
+from kangaroo.results import FluxSurfaceIntegralResult  # noqa: E402
 
 
 COMPONENTS = (
@@ -355,6 +356,7 @@ def main() -> int:
     p.add_argument("--bx")
     p.add_argument("--by")
     p.add_argument("--bz")
+    p.add_argument("--bulk-profiles", action="store_true", help="Measure surface mean density, radial velocity and temperature; requires --temperature-bins.")
     p.add_argument("--temperature")
     p.add_argument(
         "--temperature-bins",
@@ -370,6 +372,8 @@ def main() -> int:
     p.add_argument("--progress", action="store_true", help="Show Kangaroo task progress.")
     a, u = p.parse_known_args()
 
+    if a.bulk_profiles and a.temperature_bins is None:
+        p.error("--bulk-profiles requires --temperature-bins (use 0 2e4 1e9 for cool/hot)")
     rt = Runtime.from_parsed_args(a, unknown_args=u)
 
     def _run() -> int:
@@ -466,6 +470,7 @@ def main() -> int:
             ),
             temperature_bins=temperature_bins,
             gamma=float(a.gamma),
+            bulk_profiles=a.bulk_profiles,
             out="flux_surface_integral",
         )
         pipe.run(progress_bar=bool(a.progress))
@@ -479,6 +484,10 @@ def main() -> int:
             dtype=np.float64,
             dataset=ds,
         )
+        materialized = FluxSurfaceIntegralResult(
+            values, flux.radii, flux.components, flux.temperature_bins
+        )
+        values = materialized.values
         values = values.reshape(
             (len(radii), 2, len(temperature_bins) - 1, 4)
             if temperature_bins is not None
@@ -514,6 +523,9 @@ def main() -> int:
             ),
             "fluxes_by_radius": flux_rows,
         }
+        if materialized.bulk_profiles is not None:
+            for row, profile in zip(flux_rows, materialized.bulk_profiles, strict=True):
+                row["bulk_profiles"] = profile
         result["derived"] = derived
 
         print(json.dumps(result, indent=2, sort_keys=True))

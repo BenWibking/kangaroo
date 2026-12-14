@@ -138,7 +138,7 @@ class Histogram2DHandle:
 
 @dataclass(frozen=True)
 class FluxSurfaceIntegralHandle:
-    fluxes: FieldHandle
+    _packed: FieldHandle
     radii: tuple[float, ...] = ()
     temperature_bins: tuple[float, ...] | None = None
     components: tuple[str, ...] = (
@@ -154,11 +154,11 @@ class FluxSurfaceIntegralHandle:
 
     @property
     def field(self) -> int:
-        return self.fluxes.field
+        return self._packed.field
 
     @property
     def name(self) -> str | None:
-        return self.fluxes.name
+        return self._packed.name
 
     def compute(self) -> Any:
         """Execute and return a typed flux-surface result."""
@@ -166,7 +166,7 @@ class FluxSurfaceIntegralHandle:
         from kangaroo.results import FluxSurfaceIntegralResult
 
         return FluxSurfaceIntegralResult(
-            np.asarray(self.fluxes.compute()),
+            np.asarray(self._packed.compute()),
             self.radii,
             self.components,
             self.temperature_bins,
@@ -1190,6 +1190,7 @@ class Pipeline:
         magnetic_field: tuple[int | FieldHandle, int | FieldHandle, int | FieldHandle],
         radius: float | Sequence[float],
         temperature: int | FieldHandle | None = None,
+        bulk_profiles: bool = False,
         temperature_bins: Sequence[float] | None = None,
         out: str | None = None,
         gamma: float = 5.0 / 3.0,
@@ -1211,6 +1212,7 @@ class Pipeline:
                 None if temperature is None else self._as_field_id(temperature)
             ),
             temperature_bins=temperature_bins,
+            bulk_profiles=bulk_profiles,
             out_name=out_name,
             gamma=gamma,
             reduce_fan_in=reduce_fan_in,

@@ -8,6 +8,7 @@ EXPECTED_DEFAULT_KERNELS = {
     "cylindrical_flux_surface_integral_accumulate",
     "field_expr",
     "flux_surface_integral_accumulate",
+    "flux_surface_bulk_accumulate",
     "gradU_stencil",
     "histogram1d_accumulate",
     "histogram2d_accumulate",
