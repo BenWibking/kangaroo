@@ -289,7 +289,18 @@ kangaroo spherical-flux /path/to/plt0840000 --rmin-kpc 0.1 --rmax-kpc 50 --nbins
   --temperature-bins 0,2e4,1e9 --bulk-profiles --exclude-cylinder-kpc 25 2
 ```
 
-This writes `spherical_flux/flux_surface_bulk_nodisk_R25_H2.json`.
+This writes `spherical_flux/flux_surface_bulk_nodisk_R25_H2_<hash>.json`. The name
+records every option above: `--bulk-profiles` adds `_bulk`, the cut adds
+`_nodisk_R25_H2`, and the radial and temperature settings add a short hash of
+their values, so runs with different settings do not overwrite each other.
+Settings left at the batch defaults (including `RMIN_KPC`, `RMAX_KPC` and
+`NBINS` from the environment) are not hashed. To plot that run, pass the same
+options:
+
+```bash
+kangaroo plot-spherical-flux plt0840000 --rmin-kpc 0.1 --rmax-kpc 50 --nbins 50 \
+  --temperature-bins 0,2e4,1e9 --bulk-profiles --exclude-cylinder-kpc 25 2
+```
 
 ### Edge-on H I column density
 
