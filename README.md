@@ -276,6 +276,21 @@ volume-shell or mass-flux-weighted means. `area_cm2` lets you track covering
 fraction. Empty selections have zero area and null means. Without
 `--bulk-profiles` the flux result layout is unchanged.
 
+To remove the disk from every shell, pass `--exclude-cylinder-kpc RADIUS
+HALF_HEIGHT` (or `exclude_cylinder=(radius, half_height)` in dataset length units
+on `flux_surface_integral`). All gas in cells whose centers lie inside or on the
+origin-centered, z-aligned cylinder is dropped from the fluxes and bulk profiles,
+using the same cell-center test as the projections. The JSON records
+`exclude_cylinder_kpc`, and each `fluxes_by_radius` row adds `kept_area_fraction`,
+the geometric fraction of that sphere outside the cylinder. To submit with Slurm:
+
+```bash
+kangaroo spherical-flux /path/to/plt0840000 --rmin-kpc 0.1 --rmax-kpc 50 --nbins 50 \
+  --temperature-bins 0,2e4,1e9 --bulk-profiles --exclude-cylinder-kpc 25 2
+```
+
+This writes `spherical_flux/flux_surface_bulk_nodisk_R25_H2.json`.
+
 ### Edge-on H I column density
 
 On a compute node, run the H I projection directly in `pixi-hpx`:

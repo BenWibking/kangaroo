@@ -67,6 +67,13 @@ struct PlotfileLoadParams {
   KANGAROO_SERIALIZE_FIELDS(plotfile & level & comp)
 };
 
+struct ExcludedCylinder {
+  double radius = 0.0;
+  double half_height = 0.0;
+  std::array<double, 3> center{};
+  KANGAROO_SERIALIZE_FIELDS(radius & half_height & center)
+};
+
 struct FluxSurfaceParams {
   std::vector<double> radii;
   std::vector<int32_t> radius_indices;
@@ -74,8 +81,11 @@ struct FluxSurfaceParams {
   std::size_t num_radii = 0;
   double gamma = 5.0 / 3.0;
   std::shared_ptr<const CoveredBoxListIR> covered_boxes;
+  // Cells whose centers lie inside or on this z-aligned cylinder (e.g. the
+  // galactic disk) contribute nothing to the spherical-shell integrals.
+  std::optional<ExcludedCylinder> excluded_cylinder;
   KANGAROO_SERIALIZE_FIELDS(radii & radius_indices & temperature_bins &
-                            num_radii & gamma)
+                            num_radii & gamma & excluded_cylinder)
 };
 
 struct CylindricalFluxParams {
@@ -120,13 +130,6 @@ struct RadialShell {
   double r_max = 0.0;
   std::array<double, 3> center{};
   KANGAROO_SERIALIZE_FIELDS(r_min & r_max & center)
-};
-
-struct ExcludedCylinder {
-  double radius = 0.0;
-  double half_height = 0.0;
-  std::array<double, 3> center{};
-  KANGAROO_SERIALIZE_FIELDS(radius & half_height & center)
 };
 
 struct UniformProjectionParams {

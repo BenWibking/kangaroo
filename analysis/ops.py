@@ -963,7 +963,10 @@ class FluxSurfaceIntegral:
         out_name: str = "flux_surface_integral",
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: Optional[int] = None,
+        exclude_cylinder: tuple[float, float] | None = None,
     ) -> None:
+        # The spheres are centered on the origin; so is the excluded cylinder.
+        self.excluded_cylinder = _excluded_cylinder(exclude_cylinder, (0.0, 0.0, 0.0))
         self.density = int(density)
         self.momentum = tuple(int(v) for v in momentum)
         self.energy = int(energy)
@@ -1105,6 +1108,7 @@ class FluxSurfaceIntegral:
                     temperature_bins=tuple(self.temperature_bins or ()),
                     gamma=self.gamma,
                     covered_boxes=covered_payload,
+                    excluded_cylinder=self.excluded_cylinder,
                 )
                 for start in range(0, len(group), batch_size):
                     batch = group[start:start + batch_size]

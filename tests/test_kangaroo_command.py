@@ -186,3 +186,36 @@ def test_submission_preserves_spack_selection(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "KANGAROO_HPX_BACKEND=spack-hpx" in result.stdout
     assert "--nodes=4" in result.stdout
+
+
+def test_spherical_flux_forwards_disk_cut_and_bulk_options(tmp_path: Path) -> None:
+    plotfile = tmp_path / "plt0840000"
+    plotfile.mkdir()
+    result = run_kangaroo(
+        "spherical-flux", str(plotfile), "--campaign", "test-campaign",
+        "--rmin-kpc", "0.1", "--rmax-kpc", "50", "--nbins", "50",
+        "--temperature-bins", "0,2e4,1e9", "--bulk-profiles",
+        "--exclude-cylinder-kpc", "25", "2", "--dry-run",
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "spherical_flux/flux_surface_bulk_nodisk_R25_H2.json" in out
+    tail = out.split("make_spherical_flux.submit", 1)[1]
+    for token in ("--rmin-kpc 0.1", "--rmax-kpc 50", "--nbins 50", "--temperature-bins 0\\,2e4\\,1e9",
+                  "--bulk-profiles", "--exclude-cylinder-kpc 25 2"):
+        assert token in tail, token
+
+
+@pytest.mark.parametrize(("radius", "half_height"), [("0", "2"), ("25", "-1"), ("nan", "2"), ("x", "2")])
+def test_spherical_flux_rejects_invalid_cylinder(tmp_path: Path, radius: str, half_height: str) -> None:
+    result = run_kangaroo(
+        "spherical-flux", str(tmp_path), "--campaign", "c",
+        "--exclude-cylinder-kpc", radius, half_height, "--dry-run",
+    )
+    assert result.returncode == 2
+    assert "--exclude-cylinder-kpc" in result.stderr
+
+
+def test_bulk_profiles_is_spherical_flux_only(tmp_path: Path) -> None:
+    result = run_kangaroo("cylindrical-flux", str(tmp_path), "--campaign", "c", "--bulk-profiles", "--dry-run")
+    assert result.returncode == 2

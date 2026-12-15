@@ -13,11 +13,15 @@ set -euo pipefail
 REPO_ROOT="${KANGAROO_REPO_ROOT:-${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}}"
 source "$REPO_ROOT/batch/runtime.sh"
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: sbatch $0 PLOTFILE" >&2
+if [[ $# -lt 1 ]]; then
+  echo "Usage: sbatch $0 PLOTFILE [plotfile_flux_surface.py options...]" >&2
   exit 2
 fi
 PLOTFILE=$1
+shift
+# Options from "kangaroo spherical-flux" (e.g. --exclude-cylinder-kpc 25 2,
+# --bulk-profiles); they follow the defaults below, so they take precedence.
+EXTRA_ARGS=("$@")
 kangaroo_setup_runtime
 : "${RMIN_KPC:=5.0}"
 : "${RMAX_KPC:=100.0}"
@@ -109,6 +113,7 @@ echo "KANGAROO_EVENT_LOG=${KANGAROO_EVENT_LOG:-disabled}"
 echo "plotfile=${PLOTFILE}"
 echo "nbins=${NBINS}"
 echo "output_json=${OUTPUT_JSON}"
+echo "extra_args=${EXTRA_ARGS[*]+${EXTRA_ARGS[*]}}"
 
 kangaroo_launch \
   "$REPO_ROOT/scripts/plotfile_flux_surface.py" \
@@ -123,6 +128,7 @@ kangaroo_launch \
   --scalar scalar_0 \
   --bx x-BField --by y-BField --bz z-BField \
   ${PROGRESS_ARGS[@]+"${PROGRESS_ARGS[@]}"} \
+  ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
   --output-json "$OUTPUT_JSON"
 
 date

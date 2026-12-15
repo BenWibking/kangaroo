@@ -1208,7 +1208,14 @@ class Pipeline:
         out: str | None = None,
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: int | None = None,
+        exclude_cylinder: tuple[float, float] | None = None,
     ) -> FluxSurfaceIntegralHandle:
+        """Integrate fluxes through origin-centered spheres.
+
+        ``exclude_cylinder=(radius, half_height)`` (dataset length units) drops
+        cells whose centers lie inside or on the origin-centered, z-aligned
+        cylinder, e.g. to remove the galactic disk from every shell.
+        """
         if len(momentum) != 3:
             raise ValueError("momentum must contain three fields")
         if len(magnetic_field) != 3:
@@ -1229,6 +1236,7 @@ class Pipeline:
             out_name=out_name,
             gamma=gamma,
             reduce_fan_in=reduce_fan_in,
+            exclude_cylinder=exclude_cylinder,
         )
         fragment = op.lower(self._ctx)
         self._append_fragment(fragment)

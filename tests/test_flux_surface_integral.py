@@ -2072,3 +2072,63 @@ def test_cylindrical_wall_grid_face_has_single_owner(axis, side, layout, offset)
                          [0.5, radius, 0.0]])
     np.testing.assert_allclose(result[:, 1, :][:, [0, 4, 5]], expected,
                                rtol=1.e-12, atol=1.e-12)
+
+
+@pytest.mark.parametrize(
+    ("exclude_cylinder", "expected_positive"),
+    [
+        (None, [12.0, 174.0, 174.0, 30.0]),
+        # Both cell centers (x = -0.5, +0.5; y = z = 0) lie inside: the shell is empty.
+        ((0.6, 0.1), [0.0, 0.0, 0.0, 0.0]),
+        # The cylinder is narrower than the centers' cylindrical radius: nothing removed.
+        ((0.4, 0.1), [12.0, 174.0, 174.0, 30.0]),
+        # The centers sit on the cylinder wall, which counts as inside.
+        ((0.5, 0.1), [0.0, 0.0, 0.0, 0.0]),
+    ],
+)
+def test_flux_surface_integral_runtime_excludes_cylinder(exclude_cylinder, expected_positive) -> None:
+    rt = Runtime()
+    step = 5
+    levels = [
+        LevelMeta(
+            geom=LevelGeom(dx=(1.0, 1.0, 1.0), x0=(-1.0, -0.5, -0.5), ref_ratio=1),
+            boxes=[BlockBox((0, 0, 0), (0, 0, 0)), BlockBox((1, 0, 0), (1, 0, 0))],
+        )
+    ]
+    runmeta = _runmeta_with_step_index(step, levels)
+    ds = open_dataset("memory://flux-excluded-cylinder", runmeta=runmeta, step=step, level=0, runtime=rt)
+    for fid in range(1, 10):
+        ds.register_field(f"f{fid}", fid)
+    left = _one_cell_state(rho=2.0, momx=-6.0, energy=21.0, scalar=5.0, bz=0.0)
+    right = _one_cell_state(rho=2.0, momx=6.0, energy=21.0, scalar=5.0, bz=0.0)
+    for block, state in enumerate((left, right)):
+        for fid, values in state.items():
+            _set_block_double(ds, step=step, level=0, field=fid, block=block, values=values)
+
+    pipe = Pipeline(runtime=rt, runmeta=runmeta, dataset=ds)
+    flux = pipe.flux_surface_integral(
+        1,
+        momentum=(2, 3, 4),
+        energy=5,
+        passive_scalar=6,
+        magnetic_field=(7, 8, 9),
+        radius=0.5,
+        reduce_fan_in=2,
+        exclude_cylinder=exclude_cylinder,
+    )
+    pipe.run()
+    raw = rt.get_task_chunk_array(
+        step=step, level=0, field=flux.field, shape=(2, 4), dtype=np.float64, dataset=ds, block=0,
+    )
+    assert np.allclose(raw, np.array([[0.0, 0.0, 0.0, 0.0], expected_positive]))
+
+
+@pytest.mark.parametrize("bounds", [(0.0, 1.0), (1.0, -1.0), (float("nan"), 1.0), (1.0,)])
+def test_flux_surface_integral_rejects_invalid_excluded_cylinder(bounds) -> None:
+    from analysis.ops import FluxSurfaceIntegral
+
+    with pytest.raises(ValueError, match="exclude_cylinder"):
+        FluxSurfaceIntegral(
+            density=1, momentum=(2, 3, 4), energy=5, passive_scalar=6,
+            magnetic_field=(7, 8, 9), radius=1.0, exclude_cylinder=bounds,
+        )

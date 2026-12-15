@@ -42,6 +42,12 @@ passive scalar partial density times cell volume instead of gas mass. Select a s
 --radial-range-kpc MIN MAX (exclusive). Drop the disk with --exclude-cylinder-kpc
 RADIUS HALF_HEIGHT (inclusive, along z). --center-kpc X Y Z defaults to the origin.
 
+For spherical-flux, --exclude-cylinder-kpc RADIUS HALF_HEIGHT drops all gas in
+cells centered inside the origin-centered disk cylinder from every shell.
+Optional: --rmin-kpc R, --rmax-kpc R, --nbins N, --temperature-bins EDGES
+(comma-separated), --bulk-profiles. The output name records the cut and profiles,
+e.g. flux_surface_bulk_nodisk_R25_H2.json, so runs do not overwrite each other.
+
 Outputs: results/CAMPAIGN/PLOTFILE/ANALYSIS/
 Set KANGAROO_CAMPAIGN to omit --campaign. Existing batch environment settings
 (e.g. R_MAX_KPC, DISK_HEIGHT_KPC) still apply. Output locations are managed here.
@@ -203,6 +209,8 @@ dry_run=0
 sbatch_args=()
 analysis_args=()
 histogram_stem=temperature_density
+flux_prefix=
+flux_suffix=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --campaign)
@@ -210,10 +218,30 @@ while [[ $# -gt 0 ]]; do
       campaign=$2; shift 2 ;;
     --campaign=*) campaign=${1#*=}; shift ;;
     --dry-run) dry_run=1; shift ;;
-    --bins|--density-range|--temperature-range|--radial-range-kpc|--exclude-cylinder-kpc)
+    --exclude-cylinder-kpc)
+      [[ "$command_name" == temperature-density || "$command_name" == spherical-flux ]] \
+        || fail "unknown option '$1'"
+      [[ $# -ge 3 ]] || fail "$1 requires two values"
+      if [[ "$command_name" == spherical-flux ]]; then
+        for value in "$2" "$3"; do
+          python3 -c 'import math, sys; v = float(sys.argv[1]); sys.exit(not (math.isfinite(v) and v > 0))' \
+            "$value" 2>/dev/null || fail "$1 requires a finite, positive radius and half-height"
+        done
+        flux_suffix+="_nodisk_R${2}_H${3}"
+      fi
+      analysis_args+=("$1" "$2" "$3"); shift 3 ;;
+    --bins|--density-range|--temperature-range|--radial-range-kpc)
       [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
       [[ $# -ge 3 ]] || fail "$1 requires two values"
       analysis_args+=("$1" "$2" "$3"); shift 3 ;;
+    --rmin-kpc|--rmax-kpc|--nbins|--temperature-bins)
+      [[ "$command_name" == spherical-flux ]] || fail "unknown option '$1'"
+      [[ $# -ge 2 && "$2" != --* ]] || fail "$1 requires a value"
+      analysis_args+=("$1" "$2"); shift 2 ;;
+    --bulk-profiles)
+      [[ "$command_name" == spherical-flux ]] || fail "unknown option '$1'"
+      flux_prefix=_bulk
+      analysis_args+=("$1"); shift ;;
     --center-kpc)
       [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
       [[ $# -ge 4 ]] || fail "$1 requires three values"
@@ -238,7 +266,7 @@ case "$command_name" in
       "OUTPUT_JSON_JOINT=$output_dir/enclosed_sfr_joint.json") ;;
   cylindrical-flux) exports+=("OUTPUT_JSON=$output_dir/cylindrical_flux_surface.json") ;;
   cylindrical-radial-flux) exports+=("OUTPUT_JSON=$output_dir/cylindrical_radial_flux.json") ;;
-  spherical-flux) exports+=("OUTPUT_JSON=$output_dir/flux_surface.json") ;;
+  spherical-flux) exports+=("OUTPUT_JSON=$output_dir/flux_surface${flux_prefix}${flux_suffix}.json") ;;
   projection) exports+=("OUTPUT_PNG=$output_dir/stellar_projection_yz.png") ;;
   temperature-density)
     python3 "$REPO_ROOT/scripts/plotfile_temperature_density.py" "$plotfile" \

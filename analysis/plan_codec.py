@@ -165,9 +165,14 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             value.plotfile, value.level, value.comp
         )
     if isinstance(value, p.FluxSurfaceParams):
-        return KernelParams.KernelParams.FluxSurfaceParams, FluxSurfaceParams.FluxSurfaceParamsT(
+        params = FluxSurfaceParams.FluxSurfaceParamsT(
             list(value.radii), list(value.radius_indices), list(value.temperature_bins), value.num_radii, value.gamma
         )
+        if value.excluded_cylinder is not None:
+            if not hasattr(params, "excludedCylinder"):
+                raise RuntimeError("rebuild and install Kangaroo to enable spherical flux disk exclusion")
+            params.excludedCylinder = _excluded_cylinder(value.excluded_cylinder)
+        return KernelParams.KernelParams.FluxSurfaceParams, params
     if isinstance(value, p.CylindricalFluxParams):
         params = CylindricalFluxParams.CylindricalFluxParamsT(
             list(value.radii), list(value.radius_indices), list(value.heights),
