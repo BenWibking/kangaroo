@@ -47,6 +47,7 @@ class FluxSurfaceParams:
     num_radii: int = 0
     gamma: float = 5.0 / 3.0
     covered_boxes: CoveredBoxes = ()
+    excluded_cylinder: ExcludedCylinder | None = None
 
 
 @dataclass(frozen=True)

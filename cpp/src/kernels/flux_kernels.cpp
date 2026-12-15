@@ -197,6 +197,15 @@ void register_flux_kernels(KernelRegistry &registry) {
             const double x = 0.5 * (x0 + x1);
             const double y = 0.5 * (y0 + y1);
             const double z = 0.5 * (z0 + z1);
+            if (params.excluded_cylinder) {
+              // Same cell-center test as the projection kernels.
+              const auto &disk = *params.excluded_cylinder;
+              if (std::abs(z - disk.center[2]) <= disk.half_height &&
+                  std::hypot(x - disk.center[0], y - disk.center[1]) <=
+                      disk.radius) {
+                return;
+              }
+            }
             const double r = std::sqrt(x * x + y * y + z * z);
 
             const double rho = static_cast<double>(input_views[0](i, j, k));

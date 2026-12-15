@@ -432,3 +432,19 @@ def test_bulk_profiles_normalizes_density_and_area_weighted_means() -> None:
 
     with pytest.raises(ValueError, match="bulk profiles require temperature bins"):
         FluxSurfaceIntegralResult(packed, (1.0,), ())
+
+
+def test_kept_area_fraction_matches_cylinder_geometry() -> None:
+    import math
+
+    from scripts.plotfile_flux_surface import _kept_area_fraction
+
+    # Inside the cylinder radius only the |z| <= h band is removed: fraction h / r.
+    assert math.isclose(_kept_area_fraction(4.0, 25.0, 2.0), 0.5)
+    assert _kept_area_fraction(1.5, 25.0, 2.0) == 0.0
+    # Beyond sqrt(R^2 + h^2) the cylinder misses the sphere.
+    assert _kept_area_fraction(30.0, 25.0, 2.0) == 1.0
+    # Between R and sqrt(R^2 + h^2): z from sqrt(r^2 - R^2) to h is removed.
+    r = 25.05
+    expected = 1.0 - (2.0 - math.sqrt(r * r - 25.0 ** 2)) / r
+    assert math.isclose(_kept_area_fraction(r, 25.0, 2.0), expected)

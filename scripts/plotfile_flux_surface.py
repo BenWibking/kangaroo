@@ -124,6 +124,22 @@ def _parse_temperature_bins(values: Iterable[str]) -> np.ndarray:
     return _finite_temperature_bins(edges)
 
 
+def _kept_area_fraction(radius: float, cyl_radius: float, half_height: float) -> float:
+    """Fraction of an origin-centered sphere's area outside a z-aligned cylinder.
+
+    Exact for the geometric surface; the kernel removes whole cells by their
+    centers, so the measured area moment differs at the cell scale.
+    """
+    if radius <= 0.0:
+        return 0.0
+    if radius <= cyl_radius:
+        excluded = min(half_height, radius)
+    else:
+        z_wall = math.sqrt(radius * radius - cyl_radius * cyl_radius)
+        excluded = max(0.0, min(half_height, radius) - z_wall)
+    return 1.0 - excluded / radius
+
+
 def _flux_rows_and_derived(
     radii: np.ndarray,
     values: np.ndarray,
@@ -366,6 +382,18 @@ def main() -> int:
             "Requires the plotfile temperature field."
         ),
     )
+    p.add_argument(
+        "--exclude-cylinder-kpc",
+        "--exclude_cylinder_kpc",
+        dest="exclude_cylinder_kpc",
+        nargs=2,
+        type=float,
+        metavar=("RADIUS", "HALF_HEIGHT"),
+        help=(
+            "Drop all gas in cells whose centers lie inside this origin-centered, "
+            "z-aligned cylinder (e.g. 25 2 to remove the disk) from every shell."
+        ),
+    )
     p.add_argument("--gamma", type=float, default=5.0 / 3.0)
     p.add_argument("--output-json", help="Write flux values and field bindings to this JSON file.")
     p.add_argument("--list-fields", action="store_true", help="Print plotfile field names and exit.")
@@ -374,6 +402,10 @@ def main() -> int:
 
     if a.bulk_profiles and a.temperature_bins is None:
         p.error("--bulk-profiles requires --temperature-bins (use 0 2e4 1e9 for cool/hot)")
+    if a.exclude_cylinder_kpc is not None and not all(
+        math.isfinite(v) and v > 0 for v in a.exclude_cylinder_kpc
+    ):
+        p.error("--exclude-cylinder-kpc requires a finite, positive radius and half-height")
     rt = Runtime.from_parsed_args(a, unknown_args=u)
 
     def _run() -> int:
@@ -472,6 +504,11 @@ def main() -> int:
             gamma=float(a.gamma),
             bulk_profiles=a.bulk_profiles,
             out="flux_surface_integral",
+            exclude_cylinder=(
+                tuple(v * 1.0e3 * pc_cm for v in a.exclude_cylinder_kpc)
+                if a.exclude_cylinder_kpc is not None
+                else None
+            ),
         )
         pipe.run(progress_bar=bool(a.progress))
 
@@ -513,6 +550,11 @@ def main() -> int:
                 else None
             ),
             "gamma": float(a.gamma),
+            "exclude_cylinder_kpc": (
+                [float(v) for v in a.exclude_cylinder_kpc]
+                if a.exclude_cylinder_kpc is not None
+                else None
+            ),
             "fields": {role: name for role, (name, _) in fields.items()},
             "fluxes": flux_rows[0]["fluxes"] if len(radii) == 1 else None,
             "flux_bins": flux_rows[0]["flux_bins"] if len(radii) == 1 else None,
@@ -526,6 +568,10 @@ def main() -> int:
         if materialized.bulk_profiles is not None:
             for row, profile in zip(flux_rows, materialized.bulk_profiles, strict=True):
                 row["bulk_profiles"] = profile
+        if a.exclude_cylinder_kpc is not None:
+            cyl_r, cyl_h = (v * 1.0e3 * pc_cm for v in a.exclude_cylinder_kpc)
+            for row, radius in zip(flux_rows, radii, strict=True):
+                row["kept_area_fraction"] = _kept_area_fraction(float(radius), cyl_r, cyl_h)
         result["derived"] = derived
 
         print(json.dumps(result, indent=2, sort_keys=True))

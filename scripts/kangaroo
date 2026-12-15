@@ -42,6 +42,16 @@ passive scalar partial density times cell volume instead of gas mass. Select a s
 --radial-range-kpc MIN MAX (exclusive). Drop the disk with --exclude-cylinder-kpc
 RADIUS HALF_HEIGHT (inclusive, along z). --center-kpc X Y Z defaults to the origin.
 
+For spherical-flux, --exclude-cylinder-kpc RADIUS HALF_HEIGHT drops all gas in
+cells centered inside the origin-centered disk cylinder from every shell.
+Optional: --rmin-kpc R, --rmax-kpc R, --nbins N, --temperature-bins EDGES
+(comma-separated), --bulk-profiles. The output name records these options so
+runs do not overwrite each other: --bulk-profiles adds _bulk, the cut adds
+_nodisk_R25_H2, and any radial or temperature setting adds a short hash of their
+values, e.g. flux_surface_bulk_nodisk_R25_H2_1a2b3c4d.json. Batch environment
+settings (RMIN_KPC, RMAX_KPC, NBINS) are not recorded. Pass the same options to
+plot-spherical-flux to plot that run; its PNG names carry the same suffix.
+
 Outputs: results/CAMPAIGN/PLOTFILE/ANALYSIS/
 Set KANGAROO_CAMPAIGN to omit --campaign. Existing batch environment settings
 (e.g. R_MAX_KPC, DISK_HEIGHT_KPC) still apply. Output locations are managed here.
@@ -77,6 +87,73 @@ parse_campaign() {
   done
   [[ "$campaign" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail 'set --campaign or KANGAROO_CAMPAIGN to a name using letters, digits, dots, underscores, and hyphens'
 }
+# Spherical-flux options that select the output file, shared by spherical-flux
+# and plot-spherical-flux so both commands agree on the file name.
+flux_bulk=0
+flux_cylinder=
+flux_rmin=
+flux_rmax=
+flux_nbins=
+flux_temperature_bins=
+# Record one spherical-flux naming option; sets flux_consumed to the number of
+# arguments it used, or 0 when $1 is not one of these options.
+take_spherical_flux_option() {
+  flux_consumed=0
+  case "$1" in
+    --exclude-cylinder-kpc)
+      [[ $# -ge 3 ]] || fail "$1 requires two values"
+      for value in "$2" "$3"; do
+        python3 -c 'import math, sys; v = float(sys.argv[1]); sys.exit(not (math.isfinite(v) and v > 0))' \
+          "$value" 2>/dev/null || fail "$1 requires a finite, positive radius and half-height"
+      done
+      flux_cylinder="_nodisk_R${2}_H${3}"
+      flux_consumed=3 ;;
+    --rmin-kpc|--rmax-kpc|--nbins|--temperature-bins)
+      [[ $# -ge 2 && "$2" != --* ]] || fail "$1 requires a value"
+      case "$1" in
+        --rmin-kpc) flux_rmin=$2 ;;
+        --rmax-kpc) flux_rmax=$2 ;;
+        --nbins) flux_nbins=$2 ;;
+        --temperature-bins) flux_temperature_bins=$2 ;;
+      esac
+      flux_consumed=2 ;;
+    --bulk-profiles) flux_bulk=1; flux_consumed=1 ;;
+  esac
+}
+# Print the output stem, e.g. flux_surface_bulk_nodisk_R25_H2_1a2b3c4d. Radial
+# and temperature settings, when given, add a short hash of their values.
+spherical_flux_stem() {
+  local stem=flux_surface
+  [[ "$flux_bulk" == 0 ]] || stem+=_bulk
+  stem+=$flux_cylinder
+  if [[ -n "$flux_rmin$flux_rmax$flux_nbins$flux_temperature_bins" ]]; then
+    local settings_hash
+    settings_hash=$(python3 - "$flux_rmin" "$flux_rmax" "$flux_nbins" "$flux_temperature_bins" <<'PY'
+import hashlib, math, sys
+
+def number(text, name):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(name)
+    return repr(value)
+
+rmin, rmax, nbins, edges = sys.argv[1:]
+try:
+    parts = [
+        "rmin=" + (number(rmin, "--rmin-kpc") if rmin else ""),
+        "rmax=" + (number(rmax, "--rmax-kpc") if rmax else ""),
+        "nbins=" + (str(int(nbins)) if nbins else ""),
+        "tbins=" + ",".join(number(e, "--temperature-bins") for e in edges.replace(",", " ").split()),
+    ]
+except ValueError:
+    sys.exit(1)
+print(hashlib.sha1(";".join(parts).encode()).hexdigest()[:8])
+PY
+    ) || fail '--rmin-kpc, --rmax-kpc and --temperature-bins need finite numbers; --nbins needs an integer'
+    stem+="_$settings_hash"
+  fi
+  printf '%s\n' "$stem"
+}
 run_plot() {
   local script=$1
   shift
@@ -110,7 +187,21 @@ case "$command_name" in
     plotfile_name=$(basename "$1")
     [[ "$plotfile_name" == "$1" || -d "$1" ]] || fail "plotfile directory does not exist: $1"
     shift
-    parse_campaign "$@"
+    if [[ "$command_name" == plot-spherical-flux ]]; then
+      campaign_args=()
+      while [[ $# -gt 0 ]]; do
+        take_spherical_flux_option "$@"
+        if [[ "$flux_consumed" -gt 0 ]]; then shift "$flux_consumed"; continue; fi
+        case "$1" in
+          --campaign) campaign_args+=("$1" "${2-}"); shift; [[ $# -eq 0 ]] || shift ;;
+          *) campaign_args+=("$1"); shift ;;
+        esac
+      done
+      flux_stem=$(spherical_flux_stem) || exit 2
+      parse_campaign ${campaign_args[@]+"${campaign_args[@]}"}
+    else
+      parse_campaign "$@"
+    fi
     plotfile_results="$PWD/results/$campaign/$plotfile_name"
     [[ -d "$plotfile_results" ]] || fail "result directory does not exist: $plotfile_results"
     [[ -x "$REPO_ROOT/.pixi/envs/pixi-hpx/bin/python" ]] || fail 'pixi-hpx environment is missing; run pixi install -e pixi-hpx'
@@ -139,11 +230,13 @@ case "$command_name" in
         output_dir="$plotfile_results/spherical_flux"
         [[ -d "$output_dir" ]] || fail "result directory does not exist: $output_dir"
         cd "$output_dir"
-        input=flux_surface.json
+        input=$flux_stem.json
         [[ -f "$input" ]] || fail "batch output does not exist: $output_dir/$input"
-        run_plot plot_flux_surface_mass_flux.py "$input" -o mass_flux_vs_radius.png
-        run_plot plot_flux_surface_energy_flux.py "$input" -o energy_flux_vs_radius.png
-        run_plot plot_flux_surface_passive_scalar_flux.py "$input" -o passive_scalar_flux_vs_radius.png
+        # Default runs keep their original PNG names; other runs append their tag.
+        png_tag=${flux_stem#flux_surface}
+        run_plot plot_flux_surface_mass_flux.py "$input" -o "mass_flux_vs_radius${png_tag}.png"
+        run_plot plot_flux_surface_energy_flux.py "$input" -o "energy_flux_vs_radius${png_tag}.png"
+        run_plot plot_flux_surface_passive_scalar_flux.py "$input" -o "passive_scalar_flux_vs_radius${png_tag}.png"
         ;;
       plot-temperature-density)
         output_dir="$plotfile_results/temperature_density"
@@ -204,13 +297,21 @@ sbatch_args=()
 analysis_args=()
 histogram_stem=temperature_density
 while [[ $# -gt 0 ]]; do
+  if [[ "$command_name" == spherical-flux ]]; then
+    take_spherical_flux_option "$@"
+    if [[ "$flux_consumed" -gt 0 ]]; then
+      analysis_args+=("${@:1:$flux_consumed}")
+      shift "$flux_consumed"
+      continue
+    fi
+  fi
   case "$1" in
     --campaign)
       [[ $# -ge 2 ]] || fail '--campaign requires a name'
       campaign=$2; shift 2 ;;
     --campaign=*) campaign=${1#*=}; shift ;;
     --dry-run) dry_run=1; shift ;;
-    --bins|--density-range|--temperature-range|--radial-range-kpc|--exclude-cylinder-kpc)
+    --exclude-cylinder-kpc|--bins|--density-range|--temperature-range|--radial-range-kpc)
       [[ "$command_name" == temperature-density ]] || fail "unknown option '$1'"
       [[ $# -ge 3 ]] || fail "$1 requires two values"
       analysis_args+=("$1" "$2" "$3"); shift 3 ;;
@@ -238,7 +339,9 @@ case "$command_name" in
       "OUTPUT_JSON_JOINT=$output_dir/enclosed_sfr_joint.json") ;;
   cylindrical-flux) exports+=("OUTPUT_JSON=$output_dir/cylindrical_flux_surface.json") ;;
   cylindrical-radial-flux) exports+=("OUTPUT_JSON=$output_dir/cylindrical_radial_flux.json") ;;
-  spherical-flux) exports+=("OUTPUT_JSON=$output_dir/flux_surface.json") ;;
+  spherical-flux)
+    flux_stem=$(spherical_flux_stem) || exit 2
+    exports+=("OUTPUT_JSON=$output_dir/$flux_stem.json") ;;
   projection) exports+=("OUTPUT_PNG=$output_dir/stellar_projection_yz.png") ;;
   temperature-density)
     python3 "$REPO_ROOT/scripts/plotfile_temperature_density.py" "$plotfile" \

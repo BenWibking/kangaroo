@@ -233,6 +233,7 @@ KernelParamsIR decode_params(const fb::KernelParamsUnion &input) {
     out.temperature_bins = p.temperature_bins;
     out.num_radii = static_cast<std::size_t>(p.num_radii);
     out.gamma = p.gamma;
+    out.excluded_cylinder = decode_excluded_cylinder(p.excluded_cylinder);
     return out;
   }
   case fb::KernelParams::CylindricalFluxParams: {
