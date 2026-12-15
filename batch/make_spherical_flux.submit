@@ -2,7 +2,7 @@
 #SBATCH -t 00:15:00
 #SBATCH -A ast236
 #SBATCH -N 1
-#SBATCH -p gpu
+#SBATCH -p batch
 #SBATCH -J kangaroo-flux-p2
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=28
@@ -45,7 +45,6 @@ case "$KANGAROO_FLUX_PROFILE" in
 esac
 
 # Tuned for the streaming executor and plotfile loader:
-# - run on 1 TB GPU nodes; batch nodes on this cluster have been unstable here;
 # - one HPX locality; Spack MPI mode can scale across nodes;
 # - 16 block-bundle reads per node was the observed single-node saturation point;
 # - executor admission is per-locality and bounded by tasks, storage units, and bytes;
