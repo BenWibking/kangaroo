@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -199,7 +200,7 @@ def test_spherical_flux_forwards_disk_cut_and_bulk_options(tmp_path: Path) -> No
     )
     assert result.returncode == 0, result.stderr
     out = result.stdout
-    assert "spherical_flux/flux_surface_bulk_nodisk_R25_H2.json" in out
+    assert re.search(r"spherical_flux/flux_surface_bulk_nodisk_R25_H2_[0-9a-f]{8}\.json", out)
     tail = out.split("make_spherical_flux.submit", 1)[1]
     for token in ("--rmin-kpc 0.1", "--rmax-kpc 50", "--nbins 50", "--temperature-bins 0\\,2e4\\,1e9",
                   "--bulk-profiles", "--exclude-cylinder-kpc 25 2"):
@@ -219,3 +220,60 @@ def test_spherical_flux_rejects_invalid_cylinder(tmp_path: Path, radius: str, ha
 def test_bulk_profiles_is_spherical_flux_only(tmp_path: Path) -> None:
     result = run_kangaroo("cylindrical-flux", str(tmp_path), "--campaign", "c", "--bulk-profiles", "--dry-run")
     assert result.returncode == 2
+
+
+SPHERICAL_OPTIONS = (
+    "--rmin-kpc", "0.1", "--rmax-kpc", "50", "--nbins", "50",
+    "--temperature-bins", "0,2e4,1e9", "--bulk-profiles", "--exclude-cylinder-kpc", "25", "2",
+)
+
+
+def spherical_flux_output(tmp_path: Path, *options: str) -> str:
+    plotfile = tmp_path / "plt0840000"
+    plotfile.mkdir(exist_ok=True)
+    result = run_kangaroo("spherical-flux", str(plotfile), *options, "--dry-run")
+    assert result.returncode == 0, result.stderr
+    match = re.search(r"OUTPUT_JSON=\S*/spherical_flux/(flux_surface\S*\.json)", result.stdout)
+    assert match, result.stdout
+    return match.group(1)
+
+
+def test_spherical_flux_default_output_name_is_unchanged(tmp_path: Path) -> None:
+    assert spherical_flux_output(tmp_path) == "flux_surface.json"
+
+
+def test_spherical_flux_output_name_records_radial_and_temperature_settings(tmp_path: Path) -> None:
+    names = {
+        spherical_flux_output(tmp_path, *options)
+        for options in (
+            (),
+            ("--nbins", "50"),
+            ("--nbins", "8", "--rmax-kpc", "20"),
+            ("--temperature-bins", "0,2e4,1e9"),
+            ("--temperature-bins", "0,1e4,1e9"),
+        )
+    }
+    assert len(names) == 5
+    # Equal values spelled differently, in any order, share a name.
+    assert spherical_flux_output(tmp_path, "--rmax-kpc", "20", "--nbins", "8") == spherical_flux_output(
+        tmp_path, "--nbins", "8", "--rmax-kpc", "20.0"
+    )
+
+
+def test_spherical_flux_rejects_non_numeric_settings(tmp_path: Path) -> None:
+    result = run_kangaroo("spherical-flux", str(tmp_path), "--nbins", "2.5", "--dry-run")
+    assert result.returncode == 2
+    assert "--nbins" in result.stderr
+
+
+def test_plot_spherical_flux_reads_the_matching_output(tmp_path: Path) -> None:
+    expected = spherical_flux_output(tmp_path, *SPHERICAL_OPTIONS)
+    (tmp_path / "results" / "test-campaign" / "plt0840000" / "spherical_flux").mkdir(parents=True)
+    result = run_kangaroo(
+        "plot-spherical-flux", "plt0840000", *SPHERICAL_OPTIONS,
+        cwd=tmp_path, extra_env={"KANGAROO_REPO_ROOT": str(REPO_ROOT)},
+    )
+    assert result.returncode == 2
+    assert f"batch output does not exist: {tmp_path}/results/test-campaign/plt0840000/spherical_flux/{expected}" in (
+        result.stderr
+    )
