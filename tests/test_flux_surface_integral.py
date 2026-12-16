@@ -2132,3 +2132,93 @@ def test_flux_surface_integral_rejects_invalid_excluded_cylinder(bounds) -> None
             density=1, momentum=(2, 3, 4), energy=5, passive_scalar=6,
             magnetic_field=(7, 8, 9), radius=1.0, exclude_cylinder=bounds,
         )
+
+
+@pytest.mark.parametrize("executor_mode", ["eager", "streaming"])
+@pytest.mark.parametrize("exclude_cylinder", [None, (2.0, 0.5)])
+@pytest.mark.parametrize("radius", [1.3, (0.7, 1.3)])
+@pytest.mark.parametrize("bulk", [False, True])
+def test_flux_surface_integral_runtime_octants_split_the_sphere(
+    bulk, radius, exclude_cylinder, executor_mode, monkeypatch
+) -> None:
+    from kangaroo.results import OCTANT_SIGNS
+
+    monkeypatch.setenv("KANGAROO_EXECUTOR_MODE", executor_mode)
+    rt = Runtime()
+    n, dx = 8, 0.5  # cell faces, not centers, lie on the coordinate planes
+    boxes = [BlockBox((i, 0, 0), (i + 3, n - 1, n - 1)) for i in (0, 4)]
+    meta = _runmeta_with_step_index(0, [
+        LevelMeta(geom=LevelGeom(dx=(dx,) * 3, x0=(-2.0,) * 3, ref_ratio=1), boxes=boxes)
+    ])
+    ds = open_dataset("memory://flux-octants", runmeta=meta, step=0, level=0, runtime=rt)
+    centers = -2.0 + (np.arange(n) + 0.5) * dx
+    x, y, z = np.meshgrid(centers, centers, centers, indexing="ij")
+    octant = (x >= 0) + 2 * (y >= 0) + 4 * (z >= 0)
+    # Radial flow with a different density and temperature in each octant; octant 3 flows inward.
+    rho = 1.0 + octant
+    speed = np.where(octant == 3, -2.0, 2.0) / np.sqrt(x * x + y * y + z * z)
+    fields = [rho, rho * speed * x, rho * speed * y, rho * speed * z, np.full_like(x, 1000.0), rho,
+              *[np.zeros_like(x)] * 3, np.where(octant < 4, 5.0, 15.0)]
+    for fid, values in enumerate(fields, 1):
+        ds.register_field(f"f{fid}", fid)
+        for block, box in enumerate(boxes):
+            _set_block_double(ds, step=0, level=0, field=fid, block=block,
+                              values=values[box.lo[0]:box.hi[0] + 1])
+
+    def compute(octants):
+        return Pipeline(runtime=rt, runmeta=meta, dataset=ds).flux_surface_integral(
+            1, momentum=(2, 3, 4), energy=5, passive_scalar=6, magnetic_field=(7, 8, 9),
+            radius=radius, temperature=10, temperature_bins=[0.0, 10.0, 20.0],
+            bulk_profiles=bulk, exclude_cylinder=exclude_cylinder, octants=octants,
+        ).compute()
+
+    full, split = compute(False), compute(True)
+    assert full.octants is None
+    assert len(split.octants) == 8
+    np.testing.assert_allclose(split.values, full.values, rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(sum(o.values for o in split.octants), full.values, rtol=1e-12, atol=1e-9)
+
+    radii = np.atleast_1d(radius)
+    # By symmetry every octant keeps the same area, so its mass flux scales with rho * v_r.
+    mass = np.array([o.values.reshape(len(radii), 2, 2, 4)[..., 0] for o in split.octants])
+    assert (np.abs(mass).sum(axis=(1, 2, 3)) > 0).all()
+    unit = mass[0].sum(axis=(1, 2))
+    for i, (signs, m) in enumerate(zip(OCTANT_SIGNS, mass, strict=True)):
+        assert i == sum((s > 0) << axis for axis, s in enumerate(signs))
+        sign, tbin = (0, 0) if i == 3 else (1, int(i >= 4))
+        expected = np.zeros_like(m)
+        expected[:, sign, tbin] = (1 + i) * unit * (-1 if i == 3 else 1)
+        np.testing.assert_allclose(m, expected, rtol=1e-12, atol=1e-12)
+    if exclude_cylinder is None:
+        # The surface area converges with r / dx; check the larger radius (2.6 cells).
+        assert unit[-1] == pytest.approx(2.0 * 4 * np.pi * radii[-1] ** 2 / 8, rel=0.05)
+    if bulk:
+        for r in range(len(radii)):
+            parts = [o.bulk_profiles[r]["all"] for o in split.octants]
+            total = full.bulk_profiles[r]["all"]
+            assert sum(q["area_cm2"] for q in parts) == pytest.approx(total["area_cm2"])
+            assert [q["density_area_g_cm3"] for q in parts] == pytest.approx(range(1, 9))
+            assert split.bulk_profiles[r]["all"]["density_area_g_cm3"] == pytest.approx(total["density_area_g_cm3"])
+            assert split.bulk_profiles[r]["outward"]["temperature_density_weighted_K"] == pytest.approx(
+                full.bulk_profiles[r]["outward"]["temperature_density_weighted_K"])
+            assert split.octants[3].bulk_profiles[r]["outward"]["area_cm2"] == 0
+
+
+def test_flux_surface_integral_octants_count_centers_on_a_plane_as_positive() -> None:
+    rt = Runtime()
+    meta = _runmeta_with_step_index(0, [
+        LevelMeta(geom=LevelGeom(dx=(1.0,) * 3, x0=(-1.0, -0.5, -0.5), ref_ratio=1),
+                  boxes=[BlockBox((0, 0, 0), (0, 0, 0)), BlockBox((1, 0, 0), (1, 0, 0))])
+    ])
+    ds = open_dataset("memory://flux-octant-planes", runmeta=meta, step=0, level=0, runtime=rt)
+    for fid in range(1, 10):
+        ds.register_field(f"f{fid}", fid)
+    for block, momx in enumerate((-6.0, 6.0)):
+        for fid, values in _one_cell_state(rho=2.0, momx=momx, energy=21.0, scalar=5.0, bz=0.0).items():
+            _set_block_double(ds, step=0, level=0, field=fid, block=block, values=values)
+    result = Pipeline(runtime=rt, runmeta=meta, dataset=ds).flux_surface_integral(
+        1, momentum=(2, 3, 4), energy=5, passive_scalar=6, magnetic_field=(7, 8, 9), radius=0.5, octants=True,
+    ).compute()
+    # Both cells are centered at y = z = 0.
+    mass = [o.values[1, 0] for o in result.octants]
+    assert mass == pytest.approx([0, 0, 0, 0, 0, 0, 6.0, 6.0])

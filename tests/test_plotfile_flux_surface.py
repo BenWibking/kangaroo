@@ -6,8 +6,9 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
-from kangaroo.results import FluxSurfaceIntegralResult
+from kangaroo.results import OCTANT_SIGNS, FluxSurfaceIntegralResult
 from scripts.plotfile_flux_surface import (
+    _add_octant_rows,
     _flux_rows_and_derived,
     _intersecting_validation_blocks,
     _parse_temperature_bins,
@@ -432,6 +433,31 @@ def test_bulk_profiles_normalizes_density_and_area_weighted_means() -> None:
 
     with pytest.raises(ValueError, match="bulk profiles require temperature bins"):
         FluxSurfaceIntegralResult(packed, (1.0,), ())
+
+
+@pytest.mark.parametrize("edges", [None, (0.0, 2.0e4, 1.0e9)])
+@pytest.mark.parametrize("radii", [(1.0,), (1.0, 2.0)])
+def test_flux_surface_json_octants_sum_to_the_sphere(radii, edges) -> None:
+    rng = np.random.default_rng(0)
+    bulk = edges is not None
+    packed = rng.random((8 * len(radii), 2, *((2, 10) if bulk else (4,))))
+    result = FluxSurfaceIntegralResult(packed, radii, (), edges, has_octants=True)
+    bins = None if edges is None else np.array(edges)
+    shape = (len(radii), 2, 2, 4) if bulk else (len(radii), 2, 4)
+    rows, _ = _flux_rows_and_derived(radii, result.values.reshape(shape), pc_cm=1.0, temperature_bins=bins)
+    _add_octant_rows(rows, result.octants, pc_cm=1.0, temperature_bins=bins)
+    rows = json.loads(json.dumps(rows, allow_nan=False))
+    for i, row in enumerate(rows):
+        assert [o["signs_xyz"] for o in row["octants"]] == [list(s) for s in OCTANT_SIGNS]
+        for name, total in row["fluxes"].items():
+            assert sum(o["fluxes"][name] for o in row["octants"]) == pytest.approx(total)
+        mass = [o["flux_bins"]["negative"]["mass_flux_sphere"] for o in row["octants"]]
+        raw = packed[8 * i:8 * i + 8, 0].reshape(8, -1, packed.shape[-1])[..., 0].sum(axis=1)
+        assert mass == pytest.approx(raw)
+        assert all(("bulk_profiles" in o) == bulk for o in row["octants"])
+        if bulk:
+            area = [o["bulk_profiles"]["all"]["area_cm2"] for o in row["octants"]]
+            assert sum(area) == pytest.approx(result.bulk_profiles[i]["all"]["area_cm2"])
 
 
 def test_kept_area_fraction_matches_cylinder_geometry() -> None:

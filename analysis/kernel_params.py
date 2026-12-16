@@ -48,6 +48,7 @@ class FluxSurfaceParams:
     gamma: float = 5.0 / 3.0
     covered_boxes: CoveredBoxes = ()
     excluded_cylinder: ExcludedCylinder | None = None
+    octants: bool = False
 
 
 @dataclass(frozen=True)

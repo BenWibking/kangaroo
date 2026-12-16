@@ -45,9 +45,10 @@ RADIUS HALF_HEIGHT (inclusive, along z). --center-kpc X Y Z defaults to the orig
 For spherical-flux, --exclude-cylinder-kpc RADIUS HALF_HEIGHT drops all gas in
 cells centered inside the origin-centered disk cylinder from every shell.
 Optional: --rmin-kpc R, --rmax-kpc R, --nbins N, --temperature-bins EDGES
-(comma-separated), --bulk-profiles. The output name records these options so
+(comma-separated), --bulk-profiles, --octants (also write each octant of every
+shell). The output name records these options so
 runs do not overwrite each other: --bulk-profiles adds _bulk, the cut adds
-_nodisk_R25_H2, and any radial or temperature setting adds a short hash of their
+_nodisk_R25_H2, --octants adds _octants, and any radial or temperature setting adds a short hash of their
 values, e.g. flux_surface_bulk_nodisk_R25_H2_1a2b3c4d.json. Batch environment
 settings (RMIN_KPC, RMAX_KPC, NBINS) are not recorded. Pass the same options to
 plot-spherical-flux to plot that run; its PNG names carry the same suffix.
@@ -90,6 +91,7 @@ parse_campaign() {
 # Spherical-flux options that select the output file, shared by spherical-flux
 # and plot-spherical-flux so both commands agree on the file name.
 flux_bulk=0
+flux_octants=0
 flux_cylinder=
 flux_rmin=
 flux_rmax=
@@ -118,6 +120,7 @@ take_spherical_flux_option() {
       esac
       flux_consumed=2 ;;
     --bulk-profiles) flux_bulk=1; flux_consumed=1 ;;
+    --octants) flux_octants=1; flux_consumed=1 ;;
   esac
 }
 # Print the output stem, e.g. flux_surface_bulk_nodisk_R25_H2_1a2b3c4d. Radial
@@ -126,6 +129,7 @@ spherical_flux_stem() {
   local stem=flux_surface
   [[ "$flux_bulk" == 0 ]] || stem+=_bulk
   stem+=$flux_cylinder
+  [[ "$flux_octants" == 0 ]] || stem+=_octants
   if [[ -n "$flux_rmin$flux_rmax$flux_nbins$flux_temperature_bins" ]]; then
     local settings_hash
     settings_hash=$(python3 - "$flux_rmin" "$flux_rmax" "$flux_nbins" "$flux_temperature_bins" <<'PY'

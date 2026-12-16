@@ -19,7 +19,7 @@ if REPO_ROOT not in sys.path:
 from analysis import Runtime, run_console_main  # noqa: E402
 from analysis.dataset import open_dataset  # noqa: E402
 from analysis.pipeline import pipeline  # noqa: E402
-from kangaroo.results import FluxSurfaceIntegralResult  # noqa: E402
+from kangaroo.results import OCTANT_SIGNS, FluxSurfaceIntegralResult  # noqa: E402
 
 
 COMPONENTS = (
@@ -270,6 +270,32 @@ def _flux_rows_and_derived(
     return flux_rows, derived
 
 
+def _add_octant_rows(
+    flux_rows: list[dict],
+    octants: Iterable[FluxSurfaceIntegralResult],
+    *,
+    pc_cm: float,
+    temperature_bins: np.ndarray | None = None,
+) -> None:
+    """Add an ``octants`` list, with the same entries as the full sphere, to each row."""
+    ntemp = () if temperature_bins is None else (len(temperature_bins) - 1,)
+    for row in flux_rows:
+        row["octants"] = []
+    for signs, octant in zip(OCTANT_SIGNS, octants, strict=True):
+        rows, _ = _flux_rows_and_derived(
+            octant.radii,
+            octant.values.reshape((len(flux_rows), 2, *ntemp, len(COMPONENTS))),
+            pc_cm=pc_cm,
+            temperature_bins=temperature_bins,
+        )
+        for i, (row, part) in enumerate(zip(flux_rows, rows, strict=True)):
+            entry = {"signs_xyz": list(signs)}
+            entry.update((k, v) for k, v in part.items() if k.startswith("flux"))
+            if octant.bulk_profiles is not None:
+                entry["bulk_profiles"] = octant.bulk_profiles[i]
+            row["octants"].append(entry)
+
+
 def _bounds_1d(lo: int, hi: int, x0: float, dx: float, origin: int) -> tuple[float, float]:
     return x0 + (lo - origin) * dx, x0 + (hi + 1 - origin) * dx
 
@@ -394,6 +420,14 @@ def main() -> int:
             "z-aligned cylinder (e.g. 25 2 to remove the disk) from every shell."
         ),
     )
+    p.add_argument(
+        "--octants",
+        action="store_true",
+        help=(
+            "Also write the fluxes (and bulk profiles) of each octant of every shell. "
+            "Cells belong to the octant that contains their centers."
+        ),
+    )
     p.add_argument("--gamma", type=float, default=5.0 / 3.0)
     p.add_argument("--output-json", help="Write flux values and field bindings to this JSON file.")
     p.add_argument("--list-fields", action="store_true", help="Print plotfile field names and exit.")
@@ -509,6 +543,7 @@ def main() -> int:
                 if a.exclude_cylinder_kpc is not None
                 else None
             ),
+            octants=a.octants,
         )
         pipe.run(progress_bar=bool(a.progress))
 
@@ -522,7 +557,7 @@ def main() -> int:
             dataset=ds,
         )
         materialized = FluxSurfaceIntegralResult(
-            values, flux.radii, flux.components, flux.temperature_bins
+            values, flux.radii, flux.components, flux.temperature_bins, has_octants=a.octants
         )
         values = materialized.values
         values = values.reshape(
@@ -568,6 +603,10 @@ def main() -> int:
         if materialized.bulk_profiles is not None:
             for row, profile in zip(flux_rows, materialized.bulk_profiles, strict=True):
                 row["bulk_profiles"] = profile
+        if materialized.octants is not None:
+            _add_octant_rows(
+                flux_rows, materialized.octants, pc_cm=pc_cm, temperature_bins=temperature_bins
+            )
         if a.exclude_cylinder_kpc is not None:
             cyl_r, cyl_h = (v * 1.0e3 * pc_cm for v in a.exclude_cylinder_kpc)
             for row, radius in zip(flux_rows, radii, strict=True):

@@ -302,6 +302,18 @@ kangaroo plot-spherical-flux plt0840000 --rmin-kpc 0.1 --rmax-kpc 50 --nbins 50 
   --temperature-bins 0,2e4,1e9 --bulk-profiles --exclude-cylinder-kpc 25 2
 ```
 
+To estimate the scatter around each shell, add `--octants` (or `octants=True` on
+`flux_surface_integral`). Every `fluxes_by_radius` row then gains an `octants`
+list of eight entries with the same `fluxes`, `flux_bins`,
+`flux_bins_by_temperature` and `bulk_profiles` as the full sphere, plus
+`signs_xyz`, the signs of x, y and z in that octant. Cells belong to the octant
+that contains their centers (a center at zero counts as positive). The octant
+fluxes and `area_cm2` sum to the full-sphere values, up to rounding. Octants
+split at the z = 0 plane and the excluded cylinder is symmetric, so
+`kept_area_fraction` applies to each octant too. In Python, `result.octants` is a
+tuple of eight results in `kangaroo.results.OCTANT_SIGNS` order. The output file
+name gains `_octants`.
+
 ### Edge-on H I column density
 
 On a compute node, run the H I projection directly in `pixi-hpx`:

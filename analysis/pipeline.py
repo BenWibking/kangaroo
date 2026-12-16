@@ -154,6 +154,7 @@ class FluxSurfaceIntegralHandle:
         "mhd_energy_flux_sphere_positive",
         "passive_scalar_flux_sphere_positive",
     )
+    has_octants: bool = False
 
     @property
     def field(self) -> int:
@@ -173,6 +174,7 @@ class FluxSurfaceIntegralHandle:
             self.radii,
             self.components,
             self.temperature_bins,
+            has_octants=self.has_octants,
         )
 
 
@@ -1209,12 +1211,15 @@ class Pipeline:
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: int | None = None,
         exclude_cylinder: tuple[float, float] | None = None,
+        octants: bool = False,
     ) -> FluxSurfaceIntegralHandle:
         """Integrate fluxes through origin-centered spheres.
 
         ``exclude_cylinder=(radius, half_height)`` (dataset length units) drops
         cells whose centers lie inside or on the origin-centered, z-aligned
         cylinder, e.g. to remove the galactic disk from every shell.
+        ``octants=True`` also returns each octant of every sphere as
+        ``result.octants``; cells belong to the octant of their centers.
         """
         if len(momentum) != 3:
             raise ValueError("momentum must contain three fields")
@@ -1237,6 +1242,7 @@ class Pipeline:
             gamma=gamma,
             reduce_fan_in=reduce_fan_in,
             exclude_cylinder=exclude_cylinder,
+            octants=octants,
         )
         fragment = op.lower(self._ctx)
         self._append_fragment(fragment)
@@ -1245,6 +1251,7 @@ class Pipeline:
             FieldHandle(self, out_field, out_name),
             radii=op.radii,
             temperature_bins=op.temperature_bins,
+            has_octants=op.octants,
         )
 
     def cylindrical_flux_surface_integral(

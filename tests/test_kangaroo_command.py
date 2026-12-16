@@ -242,6 +242,15 @@ def test_spherical_flux_default_output_name_is_unchanged(tmp_path: Path) -> None
     assert spherical_flux_output(tmp_path) == "flux_surface.json"
 
 
+def test_spherical_flux_octants_are_forwarded_and_named(tmp_path: Path) -> None:
+    assert spherical_flux_output(tmp_path, "--octants") == "flux_surface_octants.json"
+    plain, octants = (spherical_flux_output(tmp_path, *SPHERICAL_OPTIONS, *extra) for extra in ((), ("--octants",)))
+    assert octants == plain.replace("_nodisk_R25_H2_", "_nodisk_R25_H2_octants_")
+    result = run_kangaroo("spherical-flux", str(tmp_path / "plt0840000"), "--octants", "--dry-run")
+    assert "--octants" in result.stdout.split("make_spherical_flux.submit", 1)[1]
+    assert run_kangaroo("projection", str(tmp_path / "plt0840000"), "--octants", "--dry-run").returncode == 2
+
+
 def test_spherical_flux_output_name_records_radial_and_temperature_settings(tmp_path: Path) -> None:
     names = {
         spherical_flux_output(tmp_path, *options)

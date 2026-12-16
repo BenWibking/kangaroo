@@ -19,12 +19,12 @@ void register_flux_kernels(KernelRegistry &registry) {
      * total energy, passive scalar, and magnetic field x/y/z; an optional tenth
      * input supplies temperature when temperature binning is enabled.
      * @par Typed parameters `radii` (or `radius`), `radius_indices`,
-     * `num_radii`, `temperature_bins`, `gamma`, and `covered_boxes` select the
-     * surfaces, output slots, thermodynamic bins, equation of state, and AMR
-     * mask.
+     * `num_radii`, `temperature_bins`, `gamma`, `excluded_cylinder`, `octants`,
+     * and `covered_boxes` select the surfaces, output slots, thermodynamic bins,
+     * equation of state, disk cut, and AMR mask.
      * @par Chunk outputs `outputs[0]` is an f64 tensor of signed mass,
-     * momentum, energy, and passive-scalar flux for each radius and temperature
-     * bin.
+     * momentum, energy, and passive-scalar flux for each radius (then octant,
+     * when `octants` is set), and temperature bin.
      */
     const char *kernel_name = bulk_profiles ? "flux_surface_bulk_accumulate"
                                             : "flux_surface_integral_accumulate";
@@ -59,8 +59,9 @@ void register_flux_kernels(KernelRegistry &registry) {
               !std::isfinite(params.gamma) || params.gamma <= 1.0) {
             return hpx::make_ready_future();
           }
+          const std::size_t num_octants = params.octants ? 8 : 1;
           const std::size_t required_bytes =
-              params.num_radii * 2 * num_temperature_bins * width *
+              params.num_radii * num_octants * 2 * num_temperature_bins * width *
               sizeof(double);
           if (output_storage_bytes.size() < required_bytes) {
             return hpx::make_ready_future();
@@ -207,6 +208,11 @@ void register_flux_kernels(KernelRegistry &registry) {
               }
             }
             const double r = std::sqrt(x * x + y * y + z * z);
+            // Like the cylinder, octants own whole cells by their centers.
+            const std::size_t octant =
+                params.octants ? (x >= 0.0 ? 1 : 0) + (y >= 0.0 ? 2 : 0) +
+                                     (z >= 0.0 ? 4 : 0)
+                               : 0;
 
             const double rho = static_cast<double>(input_views[0](i, j, k));
             if (r <= 0.0 || rho <= 0.0 || !std::isfinite(rho)) {
@@ -293,7 +299,10 @@ void register_flux_kernels(KernelRegistry &registry) {
             const auto add = [&](std::size_t group, std::size_t col,
                                  double value) {
               const auto idx =
-                  ((static_cast<std::size_t>(params.radius_indices[radius_idx]) *
+                  (((static_cast<std::size_t>(
+                         params.radius_indices[radius_idx]) *
+                         num_octants +
+                     octant) *
                         2 +
                     group) *
                        num_temperature_bins +

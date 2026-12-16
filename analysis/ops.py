@@ -964,7 +964,9 @@ class FluxSurfaceIntegral:
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: Optional[int] = None,
         exclude_cylinder: tuple[float, float] | None = None,
+        octants: bool = False,
     ) -> None:
+        self.octants = bool(octants)
         # The spheres are centered on the origin; so is the excluded cylinder.
         self.excluded_cylinder = _excluded_cylinder(exclude_cylinder, (0.0, 0.0, 0.0))
         self.density = int(density)
@@ -1061,6 +1063,9 @@ class FluxSurfaceIntegral:
         out_shape_parts: list[int] = []
         if len(self.radii) > 1:
             out_shape_parts.append(len(self.radii))
+        if self.octants:
+            # Radius slots of eight octants each; fixed buffers have at most rank 4.
+            out_shape_parts[:] = [8 * len(self.radii)]
         out_shape_parts.append(2)
         if num_temperature_bins > 1:
             out_shape_parts.append(num_temperature_bins)
@@ -1109,6 +1114,7 @@ class FluxSurfaceIntegral:
                     gamma=self.gamma,
                     covered_boxes=covered_payload,
                     excluded_cylinder=self.excluded_cylinder,
+                    octants=self.octants,
                 )
                 for start in range(0, len(group), batch_size):
                     batch = group[start:start + batch_size]

@@ -95,6 +95,7 @@ table FluxSurfaceParams {
   num_radii:ulong;
   gamma:double = 1.6666666666666667;
   excluded_cylinder:ExcludedCylinder;
+  octants:bool = false;
 }
 table CylindricalFluxParams {
   radii:[double];
