@@ -172,6 +172,14 @@ def _params(value: model_params.KernelParams) -> tuple[int, Any]:
             if not hasattr(params, "excludedCylinder"):
                 raise RuntimeError("rebuild and install Kangaroo to enable spherical flux disk exclusion")
             params.excludedCylinder = _excluded_cylinder(value.excluded_cylinder)
+        if value.octants:
+            if not hasattr(params, "octants"):
+                raise RuntimeError("rebuild and install Kangaroo to enable spherical flux octants")
+            params.octants = True
+        if value.latitude_bins:
+            if not hasattr(params, "latitudeBins"):
+                raise RuntimeError("rebuild and install Kangaroo to enable spherical flux latitude bins")
+            params.latitudeBins = list(value.latitude_bins)
         return KernelParams.KernelParams.FluxSurfaceParams, params
     if isinstance(value, p.CylindricalFluxParams):
         params = CylindricalFluxParams.CylindricalFluxParamsT(

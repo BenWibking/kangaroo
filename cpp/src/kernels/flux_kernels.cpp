@@ -5,6 +5,9 @@
 #include "kernel_expression_support.hpp"
 #include "kernel_param_support.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <numbers>
 #include <unordered_map>
 
 namespace kangaroo {
@@ -19,12 +22,14 @@ void register_flux_kernels(KernelRegistry &registry) {
      * total energy, passive scalar, and magnetic field x/y/z; an optional tenth
      * input supplies temperature when temperature binning is enabled.
      * @par Typed parameters `radii` (or `radius`), `radius_indices`,
-     * `num_radii`, `temperature_bins`, `gamma`, and `covered_boxes` select the
-     * surfaces, output slots, thermodynamic bins, equation of state, and AMR
-     * mask.
+     * `num_radii`, `temperature_bins`, `gamma`, `excluded_cylinder`, `octants`,
+     * `latitude_bins`,
+     * and `covered_boxes` select the surfaces, output slots, thermodynamic bins,
+     * equation of state, disk cut, and AMR mask.
      * @par Chunk outputs `outputs[0]` is an f64 tensor of signed mass,
-     * momentum, energy, and passive-scalar flux for each radius and temperature
-     * bin.
+     * momentum, energy, and passive-scalar flux for each radius (then octant
+     * or latitude bin, when `octants` or `latitude_bins` is set), and
+     * temperature bin.
      */
     const char *kernel_name = bulk_profiles ? "flux_surface_bulk_accumulate"
                                             : "flux_surface_integral_accumulate";
@@ -59,8 +64,28 @@ void register_flux_kernels(KernelRegistry &registry) {
               !std::isfinite(params.gamma) || params.gamma <= 1.0) {
             return hpx::make_ready_future();
           }
+          const bool use_latitude_bins = params.latitude_bins.size() >= 2;
+          if (use_latitude_bins) {
+            // Edges must increase from -90 to 90 so the bins cover the sphere.
+            const auto &edges = params.latitude_bins;
+            if (params.octants || edges.front() != -90.0 ||
+                edges.back() != 90.0) {
+              return hpx::make_ready_future();
+            }
+            for (std::size_t i = 1; i < edges.size(); ++i) {
+              if (!(edges[i] > edges[i - 1])) {
+                return hpx::make_ready_future();
+              }
+            }
+          }
+          // Octants or latitude bins split each radius into sectors.
+          const std::size_t num_sectors =
+              params.octants ? 8
+                             : (use_latitude_bins
+                                    ? params.latitude_bins.size() - 1
+                                    : 1);
           const std::size_t required_bytes =
-              params.num_radii * 2 * num_temperature_bins * width *
+              params.num_radii * num_sectors * 2 * num_temperature_bins * width *
               sizeof(double);
           if (output_storage_bytes.size() < required_bytes) {
             return hpx::make_ready_future();
@@ -207,6 +232,23 @@ void register_flux_kernels(KernelRegistry &registry) {
               }
             }
             const double r = std::sqrt(x * x + y * y + z * z);
+            // Like the cylinder, octants own whole cells by their centers.
+            std::size_t sector =
+                params.octants ? (x >= 0.0 ? 1 : 0) + (y >= 0.0 ? 2 : 0) +
+                                     (z >= 0.0 ? 4 : 0)
+                               : 0;
+            if (use_latitude_bins && r > 0.0) {
+              const double latitude =
+                  std::asin(std::clamp(z / r, -1.0, 1.0)) * (180.0 / std::numbers::pi);
+              const auto upper =
+                  std::upper_bound(params.latitude_bins.begin(),
+                                   params.latitude_bins.end(), latitude);
+              // Only latitude 90 reaches the end; it joins the top bin.
+              sector = upper == params.latitude_bins.end()
+                           ? params.latitude_bins.size() - 2
+                           : static_cast<std::size_t>(std::distance(
+                                 params.latitude_bins.begin(), upper) - 1);
+            }
 
             const double rho = static_cast<double>(input_views[0](i, j, k));
             if (r <= 0.0 || rho <= 0.0 || !std::isfinite(rho)) {
@@ -293,7 +335,10 @@ void register_flux_kernels(KernelRegistry &registry) {
             const auto add = [&](std::size_t group, std::size_t col,
                                  double value) {
               const auto idx =
-                  ((static_cast<std::size_t>(params.radius_indices[radius_idx]) *
+                  (((static_cast<std::size_t>(
+                         params.radius_indices[radius_idx]) *
+                         num_sectors +
+                     sector) *
                         2 +
                     group) *
                        num_temperature_bins +

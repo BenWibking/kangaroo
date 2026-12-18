@@ -8,7 +8,7 @@ import json
 import math
 import os
 import sys
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import numpy as np
 
@@ -19,7 +19,7 @@ if REPO_ROOT not in sys.path:
 from analysis import Runtime, run_console_main  # noqa: E402
 from analysis.dataset import open_dataset  # noqa: E402
 from analysis.pipeline import pipeline  # noqa: E402
-from kangaroo.results import FluxSurfaceIntegralResult  # noqa: E402
+from kangaroo.results import OCTANT_SIGNS, FluxSurfaceIntegralResult  # noqa: E402
 
 
 COMPONENTS = (
@@ -138,6 +138,27 @@ def _kept_area_fraction(radius: float, cyl_radius: float, half_height: float) ->
         z_wall = math.sqrt(radius * radius - cyl_radius * cyl_radius)
         excluded = max(0.0, min(half_height, radius) - z_wall)
     return 1.0 - excluded / radius
+
+
+def _kept_band_area_fraction(
+    radius: float, lat_lo_deg: float, lat_hi_deg: float, cyl_radius: float, half_height: float
+) -> float:
+    """Like ``_kept_area_fraction``, for the band of the sphere between two latitudes.
+
+    Area on a sphere is uniform in z (Archimedes), so this is the fraction of
+    the band's z range that lies outside the cylinder.
+    """
+    z_lo = radius * math.sin(math.radians(lat_lo_deg))
+    z_hi = radius * math.sin(math.radians(lat_hi_deg))
+    if radius <= 0.0 or z_hi <= z_lo:
+        return 0.0
+    top = min(half_height, radius)
+    # The cylinder holds |z| in [inner, top]: all of it inside the cylinder's radius.
+    inner = 0.0 if radius <= cyl_radius else math.sqrt(radius * radius - cyl_radius * cyl_radius)
+    excluded = 0.0
+    for lo, hi in ((inner, top), (-top, -inner)):
+        excluded += max(0.0, min(hi, z_hi) - max(lo, z_lo))
+    return 1.0 - excluded / (z_hi - z_lo)
 
 
 def _flux_rows_and_derived(
@@ -270,6 +291,100 @@ def _flux_rows_and_derived(
     return flux_rows, derived
 
 
+def _add_sector_rows(
+    flux_rows: list[dict],
+    key: str,
+    sectors: Iterable[FluxSurfaceIntegralResult],
+    labels: Iterable[dict],
+    *,
+    pc_cm: float,
+    temperature_bins: np.ndarray | None = None,
+) -> None:
+    """Add a ``key`` list, with the same entries as the full sphere plus a label, to each row."""
+    ntemp = () if temperature_bins is None else (len(temperature_bins) - 1,)
+    for row in flux_rows:
+        row[key] = []
+    for label, sector in zip(labels, sectors, strict=True):
+        rows, _ = _flux_rows_and_derived(
+            sector.radii,
+            sector.values.reshape((len(flux_rows), 2, *ntemp, len(COMPONENTS))),
+            pc_cm=pc_cm,
+            temperature_bins=temperature_bins,
+        )
+        for i, (row, part) in enumerate(zip(flux_rows, rows, strict=True)):
+            entry = dict(label)
+            entry.update((k, v) for k, v in part.items() if k.startswith("flux"))
+            if sector.bulk_profiles is not None:
+                entry["bulk_profiles"] = sector.bulk_profiles[i]
+            row[key].append(entry)
+
+
+def _add_octant_rows(
+    flux_rows: list[dict],
+    octants: Iterable[FluxSurfaceIntegralResult],
+    *,
+    pc_cm: float,
+    temperature_bins: np.ndarray | None = None,
+) -> None:
+    """Add an ``octants`` list, with the same entries as the full sphere, to each row."""
+    labels = ({"signs_xyz": list(signs)} for signs in OCTANT_SIGNS)
+    _add_sector_rows(flux_rows, "octants", octants, labels, pc_cm=pc_cm, temperature_bins=temperature_bins)
+
+
+def _add_latitude_rows(
+    flux_rows: list[dict],
+    latitudes: Iterable[FluxSurfaceIntegralResult],
+    edges: Sequence[float],
+    *,
+    pc_cm: float,
+    temperature_bins: np.ndarray | None = None,
+    radii: Sequence[float] | None = None,
+    cylinder: tuple[float, float] | None = None,
+) -> None:
+    """Add a ``latitude_bins`` list, south to north, to each row.
+
+    With ``cylinder`` (radius, half-height, in the units of ``radii``), each
+    band also gets the ``kept_area_fraction`` of its own area.
+    """
+    labels = ({"latitude_deg": [float(lo), float(hi)]} for lo, hi in zip(edges, edges[1:]))
+    _add_sector_rows(flux_rows, "latitude_bins", latitudes, labels, pc_cm=pc_cm, temperature_bins=temperature_bins)
+    if cylinder is not None:
+        for row, radius in zip(flux_rows, radii, strict=True):
+            for band in row["latitude_bins"]:
+                band["kept_area_fraction"] = _kept_band_area_fraction(float(radius), *band["latitude_deg"], *cylinder)
+
+
+def _attach_negative_values(argv: Sequence[str], options: Sequence[str]) -> list[str]:
+    """Write ``OPTION VALUE`` as ``OPTION=VALUE`` for these options.
+
+    argparse reads a separate value such as ``-90,0,90`` as an unknown option
+    because it starts with a minus sign.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] in options and i + 1 < len(argv):
+            out.append(f"{argv[i]}={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
+
+
+def _parse_latitude_bins(values: Iterable[str]) -> tuple[float, ...]:
+    edges = tuple(float(t) for value in values for t in str(value).split(",") if t.strip())
+    if (
+        len(edges) < 2
+        or edges[0] != -90.0
+        or edges[-1] != 90.0
+        or not all(math.isfinite(v) for v in edges)
+        or any(b <= a for a, b in zip(edges, edges[1:]))
+    ):
+        raise ValueError("--latitude-bins must increase from -90 to 90 degrees")
+    return edges
+
+
 def _bounds_1d(lo: int, hi: int, x0: float, dx: float, origin: int) -> tuple[float, float]:
     return x0 + (lo - origin) * dx, x0 + (hi + 1 - origin) * dx
 
@@ -394,11 +509,28 @@ def main() -> int:
             "z-aligned cylinder (e.g. 25 2 to remove the disk) from every shell."
         ),
     )
+    p.add_argument(
+        "--octants",
+        action="store_true",
+        help=(
+            "Also write the fluxes (and bulk profiles) of each octant of every shell. "
+            "Cells belong to the octant that contains their centers."
+        ),
+    )
+    p.add_argument(
+        "--latitude-bins",
+        metavar="EDGES",
+        help=(
+            "Also write the fluxes (and bulk profiles) of each latitude band of every shell: "
+            "signed latitude edges in degrees, increasing from -90 to 90 (e.g. "
+            "-90,-60,-30,0,30,60,90). Cells belong to the band of their centers' latitude."
+        ),
+    )
     p.add_argument("--gamma", type=float, default=5.0 / 3.0)
     p.add_argument("--output-json", help="Write flux values and field bindings to this JSON file.")
     p.add_argument("--list-fields", action="store_true", help="Print plotfile field names and exit.")
     p.add_argument("--progress", action="store_true", help="Show Kangaroo task progress.")
-    a, u = p.parse_known_args()
+    a, u = p.parse_known_args(_attach_negative_values(sys.argv[1:], ("--latitude-bins",)))
 
     if a.bulk_profiles and a.temperature_bins is None:
         p.error("--bulk-profiles requires --temperature-bins (use 0 2e4 1e9 for cool/hot)")
@@ -406,6 +538,14 @@ def main() -> int:
         math.isfinite(v) and v > 0 for v in a.exclude_cylinder_kpc
     ):
         p.error("--exclude-cylinder-kpc requires a finite, positive radius and half-height")
+    latitude_bins = None
+    if a.latitude_bins is not None:
+        if a.octants:
+            p.error("choose --octants or --latitude-bins, not both")
+        try:
+            latitude_bins = _parse_latitude_bins([a.latitude_bins])
+        except ValueError as exc:
+            p.error(str(exc))
     rt = Runtime.from_parsed_args(a, unknown_args=u)
 
     def _run() -> int:
@@ -509,6 +649,8 @@ def main() -> int:
                 if a.exclude_cylinder_kpc is not None
                 else None
             ),
+            octants=a.octants,
+            latitude_bins=latitude_bins,
         )
         pipe.run(progress_bar=bool(a.progress))
 
@@ -522,7 +664,8 @@ def main() -> int:
             dataset=ds,
         )
         materialized = FluxSurfaceIntegralResult(
-            values, flux.radii, flux.components, flux.temperature_bins
+            values, flux.radii, flux.components, flux.temperature_bins, has_octants=a.octants,
+            latitude_bins=latitude_bins,
         )
         values = materialized.values
         values = values.reshape(
@@ -555,6 +698,7 @@ def main() -> int:
                 if a.exclude_cylinder_kpc is not None
                 else None
             ),
+            "latitude_bins_deg": list(latitude_bins) if latitude_bins is not None else None,
             "fields": {role: name for role, (name, _) in fields.items()},
             "fluxes": flux_rows[0]["fluxes"] if len(radii) == 1 else None,
             "flux_bins": flux_rows[0]["flux_bins"] if len(radii) == 1 else None,
@@ -568,10 +712,23 @@ def main() -> int:
         if materialized.bulk_profiles is not None:
             for row, profile in zip(flux_rows, materialized.bulk_profiles, strict=True):
                 row["bulk_profiles"] = profile
-        if a.exclude_cylinder_kpc is not None:
-            cyl_r, cyl_h = (v * 1.0e3 * pc_cm for v in a.exclude_cylinder_kpc)
+        if materialized.octants is not None:
+            _add_octant_rows(
+                flux_rows, materialized.octants, pc_cm=pc_cm, temperature_bins=temperature_bins
+            )
+        cylinder = (
+            tuple(v * 1.0e3 * pc_cm for v in a.exclude_cylinder_kpc)
+            if a.exclude_cylinder_kpc is not None
+            else None
+        )
+        if materialized.latitudes is not None:
+            _add_latitude_rows(
+                flux_rows, materialized.latitudes, latitude_bins, pc_cm=pc_cm,
+                temperature_bins=temperature_bins, radii=radii, cylinder=cylinder,
+            )
+        if cylinder is not None:
             for row, radius in zip(flux_rows, radii, strict=True):
-                row["kept_area_fraction"] = _kept_area_fraction(float(radius), cyl_r, cyl_h)
+                row["kept_area_fraction"] = _kept_area_fraction(float(radius), *cylinder)
         result["derived"] = derived
 
         print(json.dumps(result, indent=2, sort_keys=True))

@@ -302,6 +302,30 @@ kangaroo plot-spherical-flux plt0840000 --rmin-kpc 0.1 --rmax-kpc 50 --nbins 50 
   --temperature-bins 0,2e4,1e9 --bulk-profiles --exclude-cylinder-kpc 25 2
 ```
 
+To estimate the scatter around each shell, add `--octants` (or `octants=True` on
+`flux_surface_integral`). Every `fluxes_by_radius` row then gains an `octants`
+list of eight entries with the same `fluxes`, `flux_bins`,
+`flux_bins_by_temperature` and `bulk_profiles` as the full sphere, plus
+`signs_xyz`, the signs of x, y and z in that octant. Cells belong to the octant
+that contains their centers (a center at zero counts as positive). The octant
+fluxes and `area_cm2` sum to the full-sphere values, up to rounding. Octants
+split at the z = 0 plane and the excluded cylinder is symmetric, so
+`kept_area_fraction` applies to each octant too. In Python, `result.octants` is a
+tuple of eight results in `kangaroo.results.OCTANT_SIGNS` order. The output file
+name gains `_octants`.
+
+To see how the flow changes with latitude, add instead `--latitude-bins
+-90,-60,-30,0,30,60,90` (or `latitude_bins=...` on `flux_surface_integral`):
+signed latitude edges in degrees, increasing from -90 to 90. Every row then gains
+a `latitude_bins` list, south to north, with the same entries as the full sphere
+plus `latitude_deg`, the band's edges. Cells belong to the band of their
+centers' latitude, asin(z / r); a center on an edge belongs to the band above
+it. The bands sum to the full sphere. Unlike octants, bands lose different
+shares of their area to the excluded cylinder, so with `--exclude-cylinder-kpc`
+each band also gets its own `kept_area_fraction`. In Python, `result.latitudes`
+is a tuple of one result per band. A run takes octants or latitude bins, not
+both. The output file name gains `_lat` and the edges join its hash.
+
 ### Edge-on H I column density
 
 On a compute node, run the H I projection directly in `pixi-hpx`:

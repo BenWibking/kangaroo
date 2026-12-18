@@ -964,7 +964,13 @@ class FluxSurfaceIntegral:
         gamma: float = 5.0 / 3.0,
         reduce_fan_in: Optional[int] = None,
         exclude_cylinder: tuple[float, float] | None = None,
+        octants: bool = False,
+        latitude_bins: Sequence[float] | None = None,
     ) -> None:
+        self.octants = bool(octants)
+        self.latitude_bins = _latitude_bins(latitude_bins)
+        if self.octants and self.latitude_bins is not None:
+            raise ValueError("choose octants or latitude_bins, not both")
         # The spheres are centered on the origin; so is the excluded cylinder.
         self.excluded_cylinder = _excluded_cylinder(exclude_cylinder, (0.0, 0.0, 0.0))
         self.density = int(density)
@@ -1061,6 +1067,12 @@ class FluxSurfaceIntegral:
         out_shape_parts: list[int] = []
         if len(self.radii) > 1:
             out_shape_parts.append(len(self.radii))
+        num_sectors = 8 if self.octants else (
+            len(self.latitude_bins) - 1 if self.latitude_bins is not None else 1
+        )
+        if num_sectors > 1:
+            # Radius slots of one octant or latitude bin each; fixed buffers have at most rank 4.
+            out_shape_parts[:] = [num_sectors * len(self.radii)]
         out_shape_parts.append(2)
         if num_temperature_bins > 1:
             out_shape_parts.append(num_temperature_bins)
@@ -1109,6 +1121,8 @@ class FluxSurfaceIntegral:
                     gamma=self.gamma,
                     covered_boxes=covered_payload,
                     excluded_cylinder=self.excluded_cylinder,
+                    octants=self.octants,
+                    latitude_bins=tuple(self.latitude_bins or ()),
                 )
                 for start in range(0, len(group), batch_size):
                     batch = group[start:start + batch_size]
@@ -1986,6 +2000,22 @@ def _radial_shell(
     if not (0.0 <= r_min < r_max and math.isfinite(r_max)):
         raise ValueError("radial_range must be finite with 0 <= r_min < r_max")
     return RadialShell(r_min, r_max, center)
+
+
+def _latitude_bins(edges: Sequence[float] | None) -> tuple[float, ...] | None:
+    """Signed latitude edges in degrees, increasing from -90 to 90, or ``None``."""
+    if edges is None:
+        return None
+    values = tuple(float(v) for v in edges)
+    if (
+        len(values) < 2
+        or values[0] != -90.0
+        or values[-1] != 90.0
+        or any(not math.isfinite(v) for v in values)
+        or any(b <= a for a, b in zip(values, values[1:]))
+    ):
+        raise ValueError("latitude_bins must increase from -90 to 90 degrees")
+    return values
 
 
 def _excluded_cylinder(

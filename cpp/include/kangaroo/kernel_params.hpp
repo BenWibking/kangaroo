@@ -84,8 +84,16 @@ struct FluxSurfaceParams {
   // Cells whose centers lie inside or on this z-aligned cylinder (e.g. the
   // galactic disk) contribute nothing to the spherical-shell integrals.
   std::optional<ExcludedCylinder> excluded_cylinder;
+  // Give each radius eight output slots, one per octant of the cell center:
+  // index = (x >= 0) + 2 * (y >= 0) + 4 * (z >= 0).
+  bool octants = false;
+  // Or, with two or more edges, one slot per bin of the cell center's signed
+  // latitude asin(z / r) in degrees. The edges increase from -90 to 90, so the
+  // bins cover the sphere; a center on an edge belongs to the bin above it.
+  std::vector<double> latitude_bins;
   KANGAROO_SERIALIZE_FIELDS(radii & radius_indices & temperature_bins &
-                            num_radii & gamma & excluded_cylinder)
+                            num_radii & gamma & excluded_cylinder & octants &
+                            latitude_bins)
 };
 
 struct CylindricalFluxParams {
