@@ -314,6 +314,18 @@ split at the z = 0 plane and the excluded cylinder is symmetric, so
 tuple of eight results in `kangaroo.results.OCTANT_SIGNS` order. The output file
 name gains `_octants`.
 
+To see how the flow changes with latitude, add instead `--latitude-bins
+-90,-60,-30,0,30,60,90` (or `latitude_bins=...` on `flux_surface_integral`):
+signed latitude edges in degrees, increasing from -90 to 90. Every row then gains
+a `latitude_bins` list, south to north, with the same entries as the full sphere
+plus `latitude_deg`, the band's edges. Cells belong to the band of their
+centers' latitude, asin(z / r); a center on an edge belongs to the band above
+it. The bands sum to the full sphere. Unlike octants, bands lose different
+shares of their area to the excluded cylinder, so with `--exclude-cylinder-kpc`
+each band also gets its own `kept_area_fraction`. In Python, `result.latitudes`
+is a tuple of one result per band. A run takes octants or latitude bins, not
+both. The output file name gains `_lat` and the edges join its hash.
+
 ### Edge-on H I column density
 
 On a compute node, run the H I projection directly in `pixi-hpx`:

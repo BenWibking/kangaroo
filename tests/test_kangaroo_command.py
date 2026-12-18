@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import re
 import shutil
 import subprocess
@@ -249,6 +250,24 @@ def test_spherical_flux_octants_are_forwarded_and_named(tmp_path: Path) -> None:
     result = run_kangaroo("spherical-flux", str(tmp_path / "plt0840000"), "--octants", "--dry-run")
     assert "--octants" in result.stdout.split("make_spherical_flux.submit", 1)[1]
     assert run_kangaroo("projection", str(tmp_path / "plt0840000"), "--octants", "--dry-run").returncode == 2
+
+
+def test_spherical_flux_latitude_bins_are_forwarded_and_named(tmp_path: Path) -> None:
+    lat = ("--latitude-bins", "-90,-60,-30,0,30,60,90")
+    other = ("--latitude-bins", "-90,0,90")
+    plain = spherical_flux_output(tmp_path, *SPHERICAL_OPTIONS)
+    named = spherical_flux_output(tmp_path, *SPHERICAL_OPTIONS, *lat)
+    assert named.startswith("flux_surface_bulk_nodisk_R25_H2_lat_") and named != plain.replace("_H2_", "_H2_lat_")
+    assert spherical_flux_output(tmp_path, *SPHERICAL_OPTIONS, *other) != named
+    assert spherical_flux_output(tmp_path, *lat).startswith("flux_surface_lat_")
+    # Without latitude bins the hash is the same as before the option existed.
+    old = hashlib.sha1(b"rmin=;rmax=;nbins=50;tbins=").hexdigest()[:8]
+    assert spherical_flux_output(tmp_path, "--nbins", "50") == f"flux_surface_{old}.json"
+    result = run_kangaroo("spherical-flux", str(tmp_path / "plt0840000"), *lat, "--dry-run")
+    # The dry run prints shell-quoted arguments.
+    assert " ".join(lat) in result.stdout.split("make_spherical_flux.submit", 1)[1].replace("\\,", ",")
+    both = run_kangaroo("spherical-flux", str(tmp_path / "plt0840000"), "--octants", *lat, "--dry-run")
+    assert both.returncode != 0 and "not both" in both.stderr
 
 
 def test_spherical_flux_output_name_records_radial_and_temperature_settings(tmp_path: Path) -> None:

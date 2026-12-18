@@ -49,6 +49,7 @@ class FluxSurfaceParams:
     covered_boxes: CoveredBoxes = ()
     excluded_cylinder: ExcludedCylinder | None = None
     octants: bool = False
+    latitude_bins: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)

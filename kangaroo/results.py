@@ -154,7 +154,9 @@ class FluxSurfaceIntegralResult:
     selections have zero area and ``None`` means.
 
     With ``has_octants``, ``octants`` holds one such result per octant in
-    ``OCTANT_SIGNS`` order, and this result is their sum.
+    ``OCTANT_SIGNS`` order, and this result is their sum. With
+    ``latitude_bins`` (signed edges in degrees), ``latitudes`` likewise holds
+    one result per latitude band, from south to north.
     """
 
     values: np.ndarray
@@ -162,22 +164,29 @@ class FluxSurfaceIntegralResult:
     components: tuple[str, ...]
     temperature_bins: tuple[float, ...] | None = None
     has_octants: bool = False
+    latitude_bins: tuple[float, ...] | None = None
     octants: tuple[FluxSurfaceIntegralResult, ...] | None = field(init=False, default=None, repr=False)
+    latitudes: tuple[FluxSurfaceIntegralResult, ...] | None = field(init=False, default=None, repr=False)
     bulk_profiles: tuple[dict[str, dict], ...] | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
-        if self.has_octants:
-            # The leading axis runs over octants within radii.
-            split = self.values.reshape(len(self.radii), len(OCTANT_SIGNS), *self.values.shape[1:])
+        if self.has_octants and self.latitude_bins is not None:
+            raise ValueError("a result has octants or latitude bins, not both")
+        sectors = len(OCTANT_SIGNS) if self.has_octants else (
+            len(self.latitude_bins) - 1 if self.latitude_bins is not None else 0
+        )
+        if sectors:
+            # The leading axis runs over sectors (octants or latitude bands) within radii.
+            split = self.values.reshape(len(self.radii), sectors, *self.values.shape[1:])
             if len(self.radii) == 1:
                 split = split[0]
             axis = split.ndim - self.values.ndim
-            octants = tuple(
+            parts = tuple(
                 FluxSurfaceIntegralResult(v, self.radii, self.components, self.temperature_bins)
                 for v in np.moveaxis(split, axis, 0)
             )
             # Fluxes and bulk moments are both additive, so normalize after summing.
-            object.__setattr__(self, "octants", octants)
+            object.__setattr__(self, "octants" if self.has_octants else "latitudes", parts)
             object.__setattr__(self, "values", split.sum(axis=axis))
         # The bulk kernel appends six additive moments to each four-flux row.
         if self.values.shape[-1] != 10:

@@ -46,9 +46,11 @@ For spherical-flux, --exclude-cylinder-kpc RADIUS HALF_HEIGHT drops all gas in
 cells centered inside the origin-centered disk cylinder from every shell.
 Optional: --rmin-kpc R, --rmax-kpc R, --nbins N, --temperature-bins EDGES
 (comma-separated), --bulk-profiles, --octants (also write each octant of every
-shell). The output name records these options so
-runs do not overwrite each other: --bulk-profiles adds _bulk, the cut adds
-_nodisk_R25_H2, --octants adds _octants, and any radial or temperature setting adds a short hash of their
+shell) or --latitude-bins EDGES (also write each latitude band of every shell;
+signed degrees from -90 to 90, comma-separated). The output name records these
+options so runs do not overwrite each other: --bulk-profiles adds _bulk, the cut
+adds _nodisk_R25_H2, --octants adds _octants, --latitude-bins adds _lat, and any
+radial, temperature or latitude setting adds a short hash of their
 values, e.g. flux_surface_bulk_nodisk_R25_H2_1a2b3c4d.json. Batch environment
 settings (RMIN_KPC, RMAX_KPC, NBINS) are not recorded. Pass the same options to
 plot-spherical-flux to plot that run; its PNG names carry the same suffix.
@@ -97,6 +99,7 @@ flux_rmin=
 flux_rmax=
 flux_nbins=
 flux_temperature_bins=
+flux_latitude_bins=
 # Record one spherical-flux naming option; sets flux_consumed to the number of
 # arguments it used, or 0 when $1 is not one of these options.
 take_spherical_flux_option() {
@@ -110,13 +113,14 @@ take_spherical_flux_option() {
       done
       flux_cylinder="_nodisk_R${2}_H${3}"
       flux_consumed=3 ;;
-    --rmin-kpc|--rmax-kpc|--nbins|--temperature-bins)
+    --rmin-kpc|--rmax-kpc|--nbins|--temperature-bins|--latitude-bins)
       [[ $# -ge 2 && "$2" != --* ]] || fail "$1 requires a value"
       case "$1" in
         --rmin-kpc) flux_rmin=$2 ;;
         --rmax-kpc) flux_rmax=$2 ;;
         --nbins) flux_nbins=$2 ;;
         --temperature-bins) flux_temperature_bins=$2 ;;
+        --latitude-bins) flux_latitude_bins=$2 ;;
       esac
       flux_consumed=2 ;;
     --bulk-profiles) flux_bulk=1; flux_consumed=1 ;;
@@ -129,10 +133,12 @@ spherical_flux_stem() {
   local stem=flux_surface
   [[ "$flux_bulk" == 0 ]] || stem+=_bulk
   stem+=$flux_cylinder
+  [[ "$flux_octants" == 0 || -z "$flux_latitude_bins" ]] || fail 'choose --octants or --latitude-bins, not both'
   [[ "$flux_octants" == 0 ]] || stem+=_octants
-  if [[ -n "$flux_rmin$flux_rmax$flux_nbins$flux_temperature_bins" ]]; then
+  [[ -z "$flux_latitude_bins" ]] || stem+=_lat
+  if [[ -n "$flux_rmin$flux_rmax$flux_nbins$flux_temperature_bins$flux_latitude_bins" ]]; then
     local settings_hash
-    settings_hash=$(python3 - "$flux_rmin" "$flux_rmax" "$flux_nbins" "$flux_temperature_bins" <<'PY'
+    settings_hash=$(python3 - "$flux_rmin" "$flux_rmax" "$flux_nbins" "$flux_temperature_bins" "$flux_latitude_bins" <<'PY'
 import hashlib, math, sys
 
 def number(text, name):
@@ -141,7 +147,7 @@ def number(text, name):
         raise ValueError(name)
     return repr(value)
 
-rmin, rmax, nbins, edges = sys.argv[1:]
+rmin, rmax, nbins, edges, latitudes = sys.argv[1:]
 try:
     parts = [
         "rmin=" + (number(rmin, "--rmin-kpc") if rmin else ""),
@@ -149,11 +155,14 @@ try:
         "nbins=" + (str(int(nbins)) if nbins else ""),
         "tbins=" + ",".join(number(e, "--temperature-bins") for e in edges.replace(",", " ").split()),
     ]
+    if latitudes:
+        # Added only when given, so names without latitude bins keep their hashes.
+        parts.append("latbins=" + ",".join(number(e, "--latitude-bins") for e in latitudes.replace(",", " ").split()))
 except ValueError:
     sys.exit(1)
 print(hashlib.sha1(";".join(parts).encode()).hexdigest()[:8])
 PY
-    ) || fail '--rmin-kpc, --rmax-kpc and --temperature-bins need finite numbers; --nbins needs an integer'
+    ) || fail '--rmin-kpc, --rmax-kpc, --temperature-bins and --latitude-bins need finite numbers; --nbins needs an integer'
     stem+="_$settings_hash"
   fi
   printf '%s\n' "$stem"
